@@ -9,6 +9,7 @@
  */
 
 import { useState, useCallback, useRef, useEffect } from 'react';
+import { openPreferredAudioStream, openPreferredVideoStream, savePreferredDevice } from '../utils/deviceStorage';
 
 interface MediaDeviceInfo {
     deviceId: string;
@@ -29,6 +30,7 @@ interface UseMediaDevicesReturn {
 
     // Metodlar
     startMedia: (constraints?: MediaStreamConstraints) => Promise<MediaStream | null>;
+    startAudio: (preferredDeviceId?: string) => Promise<MediaStream | null>;
     stopMedia: () => void;
     toggleVideo: () => void;
     toggleAudio: () => void;
@@ -147,7 +149,9 @@ export function useMediaDevices(): UseMediaDevicesReturn {
 
             // Audio track var mı?
             const audioTrack = stream.getAudioTracks()[0];
-            setAudioEnabled(audioTrack?.enabled ?? false);
+            const enabled = audioTrack?.enabled ?? false;
+            audioEnabledRef.current = enabled;
+            setAudioEnabled(enabled);
 
             console.log('✅ Medya başlatıldı!');
             console.log('📹 Video:', videoTrack?.label);
@@ -179,6 +183,42 @@ export function useMediaDevices(): UseMediaDevicesReturn {
     }, []);
 
     /**
+     * Tercih edilen mikrofonla ses yakalamayı başlat (exact + etiket yedekli)
+     */
+    const startAudio = useCallback(async (preferredDeviceId?: string): Promise<MediaStream | null> => {
+        try {
+            const stream = await openPreferredAudioStream(preferredDeviceId);
+
+            streamRef.current = stream;
+            setLocalStream(stream);
+            setVideoEnabled(false);
+
+            const audioTrack = stream.getAudioTracks()[0];
+            const enabled = audioTrack?.enabled ?? false;
+            audioEnabledRef.current = enabled;
+            setAudioEnabled(enabled);
+
+            console.log('🎤 Aktif Mikrofon:', audioTrack?.label, audioTrack?.getSettings?.().deviceId);
+            return stream;
+        } catch (error) {
+            console.error('❌ Mikrofon başlatılamadı:', error);
+            if (error instanceof DOMException) {
+                switch (error.name) {
+                    case 'NotAllowedError':
+                        alert('Mikrofon izni reddedildi. Lütfen sistem/uygulama ayarlarından izin verin.');
+                        break;
+                    case 'NotFoundError':
+                        alert('Mikrofon bulunamadı.');
+                        break;
+                    default:
+                        alert(`Mikrofon hatası: ${error.message}`);
+                }
+            }
+            return null;
+        }
+    }, []);
+
+    /**
      * Medyayı durdur
      */
     const stopMedia = useCallback(() => {
@@ -190,6 +230,7 @@ export function useMediaDevices(): UseMediaDevicesReturn {
             streamRef.current = null;
             setLocalStream(null);
             setVideoEnabled(false);
+            audioEnabledRef.current = false;
             setAudioEnabled(false);
         }
     }, []);
@@ -240,26 +281,30 @@ export function useMediaDevices(): UseMediaDevicesReturn {
         audioEnabled,
         devices,
         startMedia,
+        startAudio,
         stopMedia,
         toggleVideo,
         toggleAudio,
         getDevices,
         changeAudioInput: async (deviceId: string): Promise<MediaStreamTrack | null> => {
+            if (deviceId) {
+                savePreferredDevice('mic', deviceId);
+            }
             const currentStream = streamRef.current;
             if (!currentStream) return null;
 
+            const existingTrack = currentStream.getAudioTracks()[0];
+            if (
+                existingTrack &&
+                existingTrack.readyState === 'live' &&
+                deviceId &&
+                existingTrack.getSettings?.().deviceId === deviceId
+            ) {
+                return existingTrack;
+            }
+
             try {
-                const newAudioStream = await navigator.mediaDevices.getUserMedia({
-                    audio: {
-                        ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
-                        echoCancellation: true,
-                        noiseSuppression: true,
-                        autoGainControl: true,
-                        sampleRate: 48000,
-                        channelCount: 2,
-                    },
-                    video: false,
-                });
+                const newAudioStream = await openPreferredAudioStream(deviceId || undefined);
 
                 const newAudioTrack = newAudioStream.getAudioTracks()[0] || null;
                 if (!newAudioTrack) return null;
@@ -277,7 +322,7 @@ export function useMediaDevices(): UseMediaDevicesReturn {
                 streamRef.current = updatedStream;
                 setLocalStream(updatedStream);
 
-                console.log('🎤 Mikrofon değiştirildi:', newAudioTrack.label);
+                console.log('🎤 Mikrofon değiştirildi:', newAudioTrack.label, newAudioTrack.getSettings?.().deviceId);
                 return newAudioTrack;
             } catch (err) {
                 console.error('❌ Mikrofon değiştirilemedi:', err);
@@ -285,6 +330,9 @@ export function useMediaDevices(): UseMediaDevicesReturn {
             }
         },
         changeVideoInput: async (deviceId: string): Promise<MediaStreamTrack | null> => {
+            if (deviceId) {
+                savePreferredDevice('camera', deviceId);
+            }
             const currentStream = streamRef.current;
             if (!currentStream) return null;
 
@@ -295,15 +343,7 @@ export function useMediaDevices(): UseMediaDevicesReturn {
             }
 
             try {
-                const newVideoStream = await navigator.mediaDevices.getUserMedia({
-                    audio: false,
-                    video: {
-                        ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
-                        width: { ideal: 1280 },
-                        height: { ideal: 720 },
-                        frameRate: { ideal: 30 },
-                    },
-                });
+                const newVideoStream = await openPreferredVideoStream(deviceId || undefined);
 
                 const newVideoTrack = newVideoStream.getVideoTracks()[0] || null;
                 if (!newVideoTrack) return null;

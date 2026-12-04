@@ -298,8 +298,9 @@ app.on('will-quit', () => {
 let loopbackProcess = null;
 
 function getAudioLoopbackPath() {
-    const raw = path.join(__dirname, 'bin', 'AudioLoopback.exe');
-    return app.isPackaged ? raw.replace('app.asar', 'app.asar.unpacked') : raw;
+    return app.isPackaged
+        ? path.join(process.resourcesPath, 'bin', 'AudioLoopback.exe')
+        : path.join(__dirname, 'bin', 'AudioLoopback.exe');
 }
 
 function stopLoopbackProcess() {

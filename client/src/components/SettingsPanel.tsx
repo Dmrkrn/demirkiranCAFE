@@ -129,6 +129,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     const animationRef = React.useRef<number | null>(null);
     const audioContextRef = React.useRef<AudioContext | null>(null);
     const loopbackAudioRef = React.useRef<HTMLAudioElement>(null);
+    const testStreamRef = React.useRef<MediaStream | null>(null);
+    const micThresholdRef = React.useRef<number>(micThreshold);
+
+    useEffect(() => {
+        micThresholdRef.current = micThreshold;
+    }, [micThreshold]);
 
     // Keybind state
     const [keybinds, setKeybinds] = useState<Keybinds>(loadKeybinds);
@@ -186,19 +192,54 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
     // Cleanup function for test resources
     const stopTest = useCallback(() => {
-        if (animationRef.current) cancelAnimationFrame(animationRef.current);
-        if (testStream) {
-            testStream.getTracks().forEach(t => t.stop());
-            setTestStream(null);
+        if (animationRef.current) {
+            cancelAnimationFrame(animationRef.current);
+            animationRef.current = null;
         }
+        if (testStreamRef.current) {
+            testStreamRef.current.getTracks().forEach(t => t.stop());
+            testStreamRef.current = null;
+        }
+        setTestStream(null);
         if (audioContextRef.current) {
-            audioContextRef.current.close();
+            audioContextRef.current.close().catch(() => { });
             audioContextRef.current = null;
         }
+        analyserRef.current = null;
         setIsLoopbackEnabled(false);
         setTestVolume(0);
         setIsTestSpeaking(false);
-    }, [testStream]);
+    }, []);
+
+    const handleSaveAndClose = useCallback(() => {
+        stopTest();
+        if (selectedMic) {
+            const micDev = audioInputs.find(d => d.deviceId === selectedMic);
+            savePreferredDevice('mic', selectedMic, micDev?.label);
+            onMicChange?.(selectedMic);
+        }
+        if (selectedSpeaker) {
+            const spkDev = audioOutputs.find(d => d.deviceId === selectedSpeaker);
+            savePreferredDevice('speaker', selectedSpeaker, spkDev?.label);
+            onSpeakerChange?.(selectedSpeaker);
+        }
+        if (selectedCamera) {
+            const camDev = videoInputs.find(d => d.deviceId === selectedCamera);
+            savePreferredDevice('camera', selectedCamera, camDev?.label);
+        }
+        onClose();
+    }, [
+        stopTest,
+        selectedMic,
+        selectedSpeaker,
+        selectedCamera,
+        audioInputs,
+        audioOutputs,
+        videoInputs,
+        onMicChange,
+        onSpeakerChange,
+        onClose,
+    ]);
 
     // Stop test when closing
     useEffect(() => {
@@ -214,24 +255,41 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         let active = true;
 
         const startMicTest = async () => {
-            // Stop previous test if any
-            if (testStream) {
-                testStream.getTracks().forEach(t => t.stop());
+            if (animationRef.current) {
+                cancelAnimationFrame(animationRef.current);
+                animationRef.current = null;
+            }
+            if (testStreamRef.current) {
+                testStreamRef.current.getTracks().forEach(t => t.stop());
+                testStreamRef.current = null;
             }
             if (audioContextRef.current) {
-                audioContextRef.current.close();
+                audioContextRef.current.close().catch(() => { });
+                audioContextRef.current = null;
             }
 
             try {
-                const stream = await navigator.mediaDevices.getUserMedia({
-                    audio: { deviceId: { exact: selectedMic } }
-                });
+                let stream: MediaStream;
+                try {
+                    stream = await navigator.mediaDevices.getUserMedia({
+                        audio: {
+                            ...(selectedMic !== 'default' ? { deviceId: { exact: selectedMic } } : {}),
+                            echoCancellation: true,
+                            noiseSuppression: true,
+                            autoGainControl: true,
+                        },
+                        video: false,
+                    });
+                } catch {
+                    stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+                }
 
                 if (!active) {
                     stream.getTracks().forEach(t => t.stop());
                     return;
                 }
 
+                testStreamRef.current = stream;
                 setTestStream(stream);
 
                 const audioContext = new AudioContext();
@@ -251,8 +309,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     const normalizedVolume = Math.min(100, Math.round((average / 255) * 100));
 
                     setTestVolume(normalizedVolume);
-                    // Eşik karşılaştırmasını normalize edilmiş % (0-100) üzerinden yap
-                    setIsTestSpeaking(normalizedVolume > micThreshold);
+                    setIsTestSpeaking(normalizedVolume > micThresholdRef.current);
 
                     animationRef.current = requestAnimationFrame(analyze);
                 };
@@ -267,31 +324,49 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
         return () => {
             active = false;
-            // Don't stop here to allow smooth switching, handled by logic above or close effect
+            if (animationRef.current) {
+                cancelAnimationFrame(animationRef.current);
+                animationRef.current = null;
+            }
+            if (testStreamRef.current) {
+                testStreamRef.current.getTracks().forEach(t => t.stop());
+                testStreamRef.current = null;
+            }
+            if (audioContextRef.current) {
+                audioContextRef.current.close().catch(() => { });
+                audioContextRef.current = null;
+            }
         };
-    }, [isOpen, selectedMic, micThreshold]);
+    }, [isOpen, selectedMic]);
 
     useEffect(() => {
         const loadDevices = async () => {
             try {
-                // Önce izin al (Ayrı ayrı dene, biri yoksa diğeri çalışsın)
-                try {
-                    const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-                    // İzin alındı, hemen kapat
-                    audioStream.getTracks().forEach(track => track.stop());
-                } catch (e) {
-                    console.warn('Mikrofon izni alınamadı veya cihaz yok:', e);
+                let devices = await navigator.mediaDevices.enumerateDevices();
+
+                const hasMicLabels = devices.some(d => d.kind === 'audioinput' && Boolean(d.label));
+                if (!hasMicLabels) {
+                    try {
+                        const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                        audioStream.getTracks().forEach(track => track.stop());
+                    } catch (e) {
+                        console.warn('Mikrofon izni alınamadı veya cihaz yok:', e);
+                    }
                 }
 
-                try {
-                    const videoStream = await navigator.mediaDevices.getUserMedia({ video: true });
-                    // İzin alındı, hemen kapat
-                    videoStream.getTracks().forEach(track => track.stop());
-                } catch (e) {
-                    console.warn('Kamera izni alınamadı veya cihaz yok:', e);
+                const hasCameraLabels = devices.some(d => d.kind === 'videoinput' && Boolean(d.label));
+                if (activeTab === 'video' && !hasCameraLabels) {
+                    try {
+                        const videoStream = await navigator.mediaDevices.getUserMedia({ video: true });
+                        videoStream.getTracks().forEach(track => track.stop());
+                    } catch (e) {
+                        console.warn('Kamera izni alınamadı veya cihaz yok:', e);
+                    }
                 }
 
-                const devices = await navigator.mediaDevices.enumerateDevices();
+                if (!hasMicLabels || (activeTab === 'video' && !hasCameraLabels)) {
+                    devices = await navigator.mediaDevices.enumerateDevices();
+                }
 
                 const mics = devices.filter(d => d.kind === 'audioinput').map(d => ({
                     deviceId: d.deviceId,
@@ -337,7 +412,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 navigator.mediaDevices.removeEventListener('devicechange', loadDevices);
             };
         }
-    }, [isOpen]);
+    }, [isOpen, activeTab]);
 
     // Loopback için Hoparlör Seçimi ve srcObject ataması
     useEffect(() => {
@@ -368,7 +443,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     };
 
     return (
-        <div className="settings-overlay" onClick={onClose}>
+        <div className="settings-overlay" onClick={() => { stopTest(); onClose(); }}>
             <div className="settings-panel" onClick={(e) => e.stopPropagation()}>
                 {/* Loopback Audio Element - sekme değişse bile unmount olmaz */}
                 {testStream && isLoopbackEnabled && (
@@ -422,7 +497,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     </nav>
 
                     <div className="settings-nav-footer">
-                        <button type="button" className="save-btn" onClick={onClose}>
+                        <button type="button" className="save-btn" onClick={handleSaveAndClose}>
                             Kaydet ve Kapat
                         </button>
                     </div>
@@ -432,7 +507,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 <section className="settings-body">
                     <header className="settings-header">
                         <h3>{tabTitles[activeTab]}</h3>
-                        <button type="button" className="close-btn" onClick={onClose} title="Kapat">
+                        <button type="button" className="close-btn" onClick={() => { stopTest(); onClose(); }} title="Kapat">
                             <CloseIcon size={16} />
                         </button>
                     </header>

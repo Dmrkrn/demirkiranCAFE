@@ -24,7 +24,7 @@ import {
     getChatVolume,
     setChatVolume,
 } from './utils/sounds';
-import { resolvePreferredDeviceId, getStoredNumber } from './utils/deviceStorage';
+import { resolvePreferredDeviceId, openPreferredVideoStream, getStoredNumber } from './utils/deviceStorage';
 import EmojiPicker, { EmojiClickData, Theme, EmojiStyle } from 'emoji-picker-react';
 import { LinkifiedText } from './components/LinkifiedText';
 import {
@@ -234,7 +234,7 @@ function App() {
     const {
         localStream,
         audioEnabled,
-        startMedia,
+        startAudio,
         stopMedia,
         toggleAudio,
         changeAudioInput,
@@ -415,8 +415,7 @@ function App() {
 
         const handleTrackEnded = () => {
             console.warn('⚠️ Mikrofon track\'i beklenmedik şekilde sonlandı, yeniden başlatılıyor...');
-            const preferredMic = localStorage.getItem('demirkiran-active-mic') || '';
-            changeAudioInput(preferredMic).catch(console.error);
+            changeAudioInput('').catch(console.error);
         };
 
         audioTrack.addEventListener('ended', handleTrackEnded);
@@ -824,28 +823,9 @@ function App() {
             const transportsCreated = await createTransports();
             if (!transportsCreated) throw new Error('Transport oluşturulamadı');
 
-            // Adım 3: Sadece mikrofonu başlat (kayıtlı cihaz tercihiyle)
+            // Adım 3: Sadece mikrofonu başlat (kayıtlı cihaz tercihiyle, exact + etiket yedekli)
             console.log('🎤 Adım 3: Mikrofon başlatılıyor...');
-            let preferredMic = localStorage.getItem('demirkiran-active-mic') || '';
-            try {
-                const devs = await navigator.mediaDevices.enumerateDevices();
-                const mics = devs.filter(d => d.kind === 'audioinput').map(d => ({ deviceId: d.deviceId, label: d.label || '' }));
-                if (localStorage.getItem('demirkiran-active-mic') || localStorage.getItem('demirkiran-active-mic-label')) {
-                    preferredMic = resolvePreferredDeviceId(mics, 'mic');
-                }
-            } catch { }
-
-            const stream = await startMedia({
-                video: false,
-                audio: {
-                    ...(preferredMic ? { deviceId: { ideal: preferredMic } } : {}),
-                    echoCancellation: true,
-                    noiseSuppression: true,
-                    autoGainControl: true,
-                    sampleRate: 48000,
-                    channelCount: 2,
-                },
-            });
+            const stream = await startAudio();
             if (!stream) throw new Error('Mikrofon başlatılamadı');
 
             // Adım 4: Audio produce et
@@ -1010,15 +990,7 @@ function App() {
         if (!cameraOn) {
             // KAMERAYI AÇ
             try {
-                const preferredCam = localStorage.getItem('demirkiran-active-camera') || '';
-                const stream = await navigator.mediaDevices.getUserMedia({
-                    video: {
-                        ...(preferredCam ? { deviceId: { ideal: preferredCam } } : {}),
-                        width: { ideal: 1280 },
-                        height: { ideal: 720 },
-                        frameRate: { ideal: 30 },
-                    }
-                });
+                const stream = await openPreferredVideoStream();
                 const videoTrack = stream.getVideoTracks()[0];
                 if (videoTrack) {
                     // Mevcut stream'e ekle
@@ -1185,6 +1157,16 @@ function App() {
         if (Number.isNaN(d.getTime())) return '';
         return d.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
     };
+
+    const handleMicChange = useCallback(async (deviceId: string) => {
+        const newTrack = await changeAudioInput(deviceId);
+        if (newTrack && isJoined) {
+            const audioProducer = producers.find(p => p.kind === 'audio' && !p.producer.appData?.isScreen);
+            if (audioProducer && audioProducer.producer.track !== newTrack) {
+                await replaceTrack(audioProducer.id, newTrack);
+            }
+        }
+    }, [changeAudioInput, isJoined, producers, replaceTrack]);
 
     return (
         <div className="app-container">
@@ -2000,7 +1982,7 @@ function App() {
             <SettingsPanel
                 isOpen={showSettings}
                 onClose={() => setShowSettings(false)}
-                onMicChange={changeAudioInput}
+                onMicChange={handleMicChange}
                 onSpeakerChange={setActiveSpeakerId}
                 onCameraChange={changeVideoInput}
                 onThresholdChange={(val) => setMicThreshold(val)}

@@ -1,7 +1,7 @@
 {
   "name": "demirkiran-cafe-client",
   "private": true,
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "DemirkiranCAFE Desktop Client - Real-time communication app",
   "main": "electron/main.js",
   "scripts": {
@@ -31,10 +31,14 @@
     },
     "files": [
       "dist/**/*",
-      "electron/**/*"
+      "electron/**/*",
+      "!electron/bin/**/*"
     ],
-    "asarUnpack": [
-      "electron/bin/**/*"
+    "extraResources": [
+      {
+        "from": "electron/bin/AudioLoopback.exe",
+        "to": "bin/AudioLoopback.exe"
+      }
     ],
     "publish": {
       "provider": "github",
