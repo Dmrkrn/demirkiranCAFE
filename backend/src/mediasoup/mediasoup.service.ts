@@ -329,6 +329,18 @@ export class MediasoupService implements OnModuleInit, OnModuleDestroy {
     }
 
     /**
+     * Consumer'ı kapat (örn. izleyici yayından çıktığında)
+     */
+    closeConsumer(consumerId: string) {
+        const consumer = this.consumers.get(consumerId);
+        if (consumer) {
+            consumer.close();
+            this.consumers.delete(consumerId);
+            this.logger.log(`🛑 Consumer kapatıldı (Manual): ${consumerId}`);
+        }
+    }
+
+    /**
      * Consumer oluşturur (Medya alma)
      * ------------------------------
      * Başka bir client'ın Producer'ını bu client'a iletir.

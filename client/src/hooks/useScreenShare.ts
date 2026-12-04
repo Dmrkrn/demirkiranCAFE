@@ -43,6 +43,7 @@ interface UseScreenShareReturn {
 
 export function useScreenShare(): UseScreenShareReturn {
     const streamRef = useRef<MediaStream | null>(null);
+    const loopbackCleanupRef = useRef<(() => void) | null>(null);
     const [isSharing, setIsSharing] = useState(false);
     const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
     const [availableSources, setAvailableSources] = useState<DesktopSource[]>([]);
@@ -78,11 +79,16 @@ export function useScreenShare(): UseScreenShareReturn {
     /**
      * Ekran paylaşımını başlat
      * @param sourceId - Electron'dan seçilen kaynak ID'si (veya boş string tarayıcı için)
-     * @param includeAudio - Sistem sesini dahil et (varsayılan: sadece tam ekran için true)
+     * @param includeAudio - Sistem sesini dahil et (Uygulama içi sesler WASAPI ile hariç tutulur)
      */
     const startScreenShare = useCallback(async (sourceId: string, includeAudio: boolean = false): Promise<MediaStream | null> => {
         try {
             console.log('🖥️ Ekran paylaşımı başlatılıyor...', { sourceId, includeAudio });
+
+            if (loopbackCleanupRef.current) {
+                loopbackCleanupRef.current();
+                loopbackCleanupRef.current = null;
+            }
 
             let stream: MediaStream;
 
@@ -91,6 +97,7 @@ export function useScreenShare(): UseScreenShareReturn {
 
                 console.log(`🖥️ Kaynak türü: ${isWindowShare ? 'PENCERE' : 'TAM EKRAN'}`);
 
+                // Video'yu desktopCapturer ile al (Ses global loopback yankısı yapmasın diye buradan İSTEMİYORUZ)
                 const constraints: any = {
                     video: {
                         mandatory: {
@@ -106,31 +113,121 @@ export function useScreenShare(): UseScreenShareReturn {
                     }
                 };
 
-                // Sadece istenirse ses ekle (Donanım çakışmasını önlemek için varsayılan KAPALI)
-                if (includeAudio) {
-                    constraints.audio = {
-                        mandatory: {
-                            chromeMediaSource: 'desktop',
-                            chromeMediaSourceId: sourceId,
-                        }
-                    };
-                }
-
                 stream = await navigator.mediaDevices.getUserMedia(constraints);
 
-                // Audio track için constraints'leri sonradan uygula (Echo Cancellation)
-                const audioTrack = stream.getAudioTracks()[0];
-                if (audioTrack) {
+                // İstenirse Windows Process-Excluded WASAPI loopback üzerinden stereo sistem sesi ekle
+                if (includeAudio && window.electronAPI.platform === 'win32') {
+                    let audioCtx: AudioContext | null = null;
+                    let unsubAudio: (() => void) | null = null;
+                    let workletNode: AudioWorkletNode | null = null;
                     try {
-                        // Chrome/WebRTC'nin gelişmiş yankı engelleme ayarları
-                        await audioTrack.applyConstraints({
-                            echoCancellation: false,
-                            noiseSuppression: false,
-                            autoGainControl: false,
+                        audioCtx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+                        await audioCtx.resume();
+
+                        const workletCode = `
+class ProcessLoopbackProcessor extends AudioWorkletProcessor {
+    constructor() {
+        super();
+        this.cap = 48000;
+        this.left = new Float32Array(this.cap);
+        this.right = new Float32Array(this.cap);
+        this.writePos = 0;
+        this.readPos = 0;
+        this.available = 0;
+        this.port.onmessage = (e) => {
+            const data = e.data;
+            if (!data || !data.length) return;
+            const frames = Math.floor(data.length / 2);
+            for (let i = 0; i < frames; i++) {
+                if (this.available >= this.cap) {
+                    this.readPos = (this.readPos + 1) % this.cap;
+                    this.available--;
+                }
+                this.left[this.writePos] = data[i * 2];
+                this.right[this.writePos] = data[i * 2 + 1];
+                this.writePos = (this.writePos + 1) % this.cap;
+                this.available++;
+            }
+            if (this.available > 7200) {
+                const drop = this.available - 2400;
+                this.readPos = (this.readPos + drop) % this.cap;
+                this.available -= drop;
+            }
+        };
+    }
+    process(_inputs, outputs) {
+        const out = outputs[0];
+        if (!out || out.length === 0) return true;
+        const outL = out[0];
+        const outR = out[1] || out[0];
+        const n = outL.length;
+        for (let i = 0; i < n; i++) {
+            if (this.available > 0) {
+                outL[i] = this.left[this.readPos];
+                outR[i] = this.right[this.readPos];
+                this.readPos = (this.readPos + 1) % this.cap;
+                this.available--;
+            } else {
+                outL[i] = 0;
+                outR[i] = 0;
+            }
+        }
+        return true;
+    }
+}
+registerProcessor('process-loopback-processor', ProcessLoopbackProcessor);
+`;
+                        const blobUrl = URL.createObjectURL(new Blob([workletCode], { type: 'application/javascript' }));
+                        try {
+                            await audioCtx.audioWorklet.addModule(blobUrl);
+                        } finally {
+                            URL.revokeObjectURL(blobUrl);
+                        }
+
+                        workletNode = new AudioWorkletNode(audioCtx, 'process-loopback-processor', {
+                            numberOfInputs: 0,
+                            numberOfOutputs: 1,
+                            outputChannelCount: [2],
                         });
-                        console.log('✅ Ekran paylaşımı ses kısıtlamaları uygulandı (Google Constraints)');
-                    } catch (err) {
-                        console.warn('⚠️ Ses kısıtlamaları uygulanamadı:', err);
+                        const dest = audioCtx.createMediaStreamDestination();
+                        workletNode.connect(dest);
+
+                        unsubAudio = window.electronAPI.onProcessLoopbackAudio((chunk: Uint8Array) => {
+                            if (!workletNode) return;
+                            const alignedBytes = Math.floor(chunk.byteLength / 8) * 8;
+                            if (alignedBytes <= 0) return;
+                            const copy = chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + alignedBytes);
+                            const f32 = new Float32Array(copy);
+                            workletNode.port.postMessage(f32, [f32.buffer]);
+                        });
+
+                        const res = await window.electronAPI.startProcessLoopback();
+                        if (res.success) {
+                            const loopbackTrack = dest.stream.getAudioTracks()[0];
+                            if (loopbackTrack) {
+                                stream.addTrack(loopbackTrack);
+                            }
+                            const capturedCtx = audioCtx;
+                            const capturedUnsub = unsubAudio;
+                            const capturedNode = workletNode;
+                            loopbackCleanupRef.current = () => {
+                                if (capturedUnsub) capturedUnsub();
+                                try { capturedNode.disconnect(); } catch { }
+                                try { capturedCtx.close(); } catch { }
+                                window.electronAPI?.stopProcessLoopback().catch(() => { });
+                            };
+                            console.log('✅ Self-excluded sistem sesi ekran paylaşımına eklendi');
+                        } else {
+                            console.warn('⚠️ Sistem sesi başlatılamadı (yalnızca görüntü paylaşılacak):', res.error);
+                            if (unsubAudio) unsubAudio();
+                            try { workletNode.disconnect(); } catch { }
+                            try { audioCtx.close(); } catch { }
+                        }
+                    } catch (audioErr) {
+                        console.warn('⚠️ Ekran paylaşımı ses kurulumu başarısız:', audioErr);
+                        if (unsubAudio) unsubAudio();
+                        try { workletNode?.disconnect(); } catch { }
+                        try { audioCtx?.close(); } catch { }
                     }
                 }
             } else {
@@ -141,7 +238,14 @@ export function useScreenShare(): UseScreenShareReturn {
                         height: { ideal: 1080 },
                         frameRate: 60, // 60 FPS
                     },
-                    audio: true, // Sistem sesi
+                    audio: includeAudio
+                        ? ({
+                            restrictOwnAudio: true,
+                            echoCancellation: false,
+                            noiseSuppression: false,
+                            autoGainControl: false,
+                        } as any)
+                        : false,
                 });
             }
 
@@ -192,6 +296,10 @@ export function useScreenShare(): UseScreenShareReturn {
      * Ekran paylaşımını durdur
      */
     const stopScreenShare = useCallback(() => {
+        if (loopbackCleanupRef.current) {
+            loopbackCleanupRef.current();
+            loopbackCleanupRef.current = null;
+        }
         if (streamRef.current) {
             streamRef.current.getTracks().forEach(track => {
                 track.stop();

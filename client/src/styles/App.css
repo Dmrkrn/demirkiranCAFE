@@ -1685,6 +1685,91 @@
     accent-color: var(--accent);
 }
 
+.remote-stream-controls {
+    position: absolute;
+    bottom: 12px;
+    right: 12px;
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    opacity: 0;
+    transition: opacity 0.18s ease;
+}
+
+.remote-screen-share:hover .remote-stream-controls,
+.remote-stream-controls:focus-within {
+    opacity: 1;
+}
+
+.stream-volume-pill {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 34px;
+    padding: 0 11px;
+    border-radius: var(--radius-full);
+    background: rgba(14, 15, 20, 0.84);
+    backdrop-filter: blur(14px);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-md);
+}
+
+.stream-volume-pill input[type="range"] {
+    width: 92px;
+    cursor: pointer;
+    accent-color: var(--accent);
+}
+
+.stream-mute-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-primary);
+    padding: 2px;
+    border-radius: var(--radius-sm);
+    transition: color var(--transition-fast);
+}
+
+.stream-mute-btn:hover {
+    color: var(--accent);
+}
+
+.stream-mute-btn.muted {
+    color: var(--danger);
+}
+
+.stream-volume-value {
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+    min-width: 32px;
+    text-align: right;
+}
+
+.leave-stream-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 13px;
+    border-radius: var(--radius-full);
+    background: rgba(239, 68, 68, 0.16);
+    backdrop-filter: blur(14px);
+    border: 1px solid rgba(239, 68, 68, 0.38);
+    color: #fca5a5;
+    font-size: var(--font-size-xs);
+    font-weight: 600;
+    box-shadow: var(--shadow-md);
+    transition: all var(--transition-fast);
+}
+
+.leave-stream-btn:hover {
+    background: rgba(239, 68, 68, 0.9);
+    border-color: rgba(239, 68, 68, 1);
+    color: #fff;
+}
+
 .context-menu {
     position: fixed;
     background: var(--glass-strong);

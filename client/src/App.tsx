@@ -188,6 +188,8 @@ function App() {
 
             // Mevcut bağlantıyı temizle
             closeAll();
+            setAvailableScreenShares([]);
+            setScreenAudioMap({});
             stopMedia();
             stopScreenShare();
             setJoiningStatus('connecting'); // Loading göster, login ekranını değil
@@ -208,6 +210,8 @@ function App() {
         // 2. Mevcut bağlantıyı kopar ve Login ekranına dön
         if (joiningStatus !== 'idle') {
             closeAll();
+            setAvailableScreenShares([]);
+            setScreenAudioMap({});
             stopMedia();
             stopScreenShare();
             setJoiningStatus('idle');
@@ -526,9 +530,54 @@ function App() {
     const [availableScreenShares, setAvailableScreenShares] = useState<{ producerId: string; peerId: string }[]>([]);
     const [screenAudioMap, setScreenAudioMap] = useState<Record<string, string>>({});
 
+    // Yayın sesi (izleyici tarafında mikrofon sesinden bağımsız ayarlanabilir)
+    const [streamVolume, setStreamVolume] = useState<number>(() => getStoredNumber('demirkiran-stream-volume', 100));
+    const [isStreamMuted, setIsStreamMuted] = useState<boolean>(false);
+    const prevStreamVolumeRef = useRef<number>(streamVolume > 0 ? streamVolume : 100);
+
+    const handleStreamVolumeChange = useCallback((vol: number) => {
+        const clamped = Math.max(0, Math.min(100, vol));
+        setStreamVolume(clamped);
+        if (clamped > 0) {
+            prevStreamVolumeRef.current = clamped;
+            setIsStreamMuted(false);
+        }
+        localStorage.setItem('demirkiran-stream-volume', String(clamped));
+    }, []);
+
+    const handleToggleStreamMute = useCallback(() => {
+        if (isStreamMuted || streamVolume === 0) {
+            const restored = prevStreamVolumeRef.current > 0 ? prevStreamVolumeRef.current : 100;
+            setIsStreamMuted(false);
+            setStreamVolume(restored);
+            localStorage.setItem('demirkiran-stream-volume', String(restored));
+        } else {
+            prevStreamVolumeRef.current = streamVolume;
+            setIsStreamMuted(true);
+        }
+    }, [isStreamMuted, streamVolume]);
+
     // Refs for socket callbacks to avoid stale state
     const consumersRef = useRef(consumers);
     useEffect(() => { consumersRef.current = consumers; }, [consumers]);
+
+    const handleLeaveStream = useCallback((peerId: string, videoProducerId: string) => {
+        const peerScreenConsumers = consumersRef.current.filter(
+            c => c.peerId === peerId && c.appData?.isScreen
+        );
+        const audioCons = peerScreenConsumers.find(c => c.kind === 'audio');
+        if (audioCons) {
+            setScreenAudioMap(prev => ({ ...prev, [peerId]: audioCons.producerId }));
+        }
+        peerScreenConsumers.forEach(c => {
+            socket?.emit('closeConsumer', { consumerId: c.id });
+            removeConsumerByProducerId(c.producerId);
+        });
+        setAvailableScreenShares(prev => {
+            if (prev.some(s => s.producerId === videoProducerId)) return prev;
+            return [...prev, { producerId: videoProducerId, peerId }];
+        });
+    }, [socket, removeConsumerByProducerId]);
 
     // Yeni producer (stream) açıldığında
     useEffect(() => {
@@ -546,6 +595,16 @@ function App() {
                 console.log('👋 Bir kullanıcı ayrıldı, ses çalınıyor:', data.peerId);
                 playLeaveSound();
             }
+            consumersRef.current
+                .filter(c => c.peerId === data.peerId)
+                .forEach(c => removeConsumerByProducerId(c.producerId));
+            setAvailableScreenShares(prev => prev.filter(p => p.peerId !== data.peerId));
+            setScreenAudioMap(prev => {
+                if (!(data.peerId in prev)) return prev;
+                const next = { ...prev };
+                delete next[data.peerId];
+                return next;
+            });
         };
 
         const handleNewProducer = async (data: { producerId: string; peerId: string; kind: string; appData?: { isScreen?: boolean } }) => {
@@ -583,12 +642,8 @@ function App() {
             }
         };
 
-        socket.on('peer-joined', handlePeerJoined);
-        socket.on('peer-left', handlePeerLeft);
-        socket.on('new-producer', handleNewProducer);
-
         // Producer kapandığında (Ekran paylaşımı durduğunda)
-        socket.on('producer-closed', (data: { producerId: string; peerId: string }) => {
+        const handleProducerClosed = (data: { producerId: string; peerId: string }) => {
             console.log('🛑 Producer kapandı sinyali alındı:', data.producerId);
             // Varsa açık consumer'ı kapat
             removeConsumerByProducerId(data.producerId);
@@ -602,15 +657,18 @@ function App() {
                 if (peerId) delete newMap[peerId];
                 return newMap;
             });
-        });
+        };
 
-        // Bir producer kapandığında listeden çıkar (Signal lazım ama şimdilik consumer kapandığında hallediliyor mu?)
-        // handleProducerClosed signalini dinlemek gerekebilir.
+        socket.on('peer-joined', handlePeerJoined);
+        socket.on('peer-left', handlePeerLeft);
+        socket.on('new-producer', handleNewProducer);
+        socket.on('producer-closed', handleProducerClosed);
 
         return () => {
             socket.off('peer-joined', handlePeerJoined);
             socket.off('peer-left', handlePeerLeft);
             socket.off('new-producer', handleNewProducer);
+            socket.off('producer-closed', handleProducerClosed);
         };
     }, [socket, clientId, isJoined, consumeProducer]);
 
@@ -837,6 +895,8 @@ function App() {
         playDisconnectSound();
         setIsReconnecting(true);
         closeAll();
+        setAvailableScreenShares([]);
+        setScreenAudioMap({});
         stopMedia();
         handleJoinRoomRef.current(selectedRoomRef.current, lastPasswordRef.current)
             .then(() => {
@@ -930,6 +990,8 @@ function App() {
         emit('leaveRoom');
         playLeaveSound();
         closeAll();
+        setAvailableScreenShares([]);
+        setScreenAudioMap({});
         stopMedia();
         stopScreenShare();
         setCameraOn(false);
@@ -1016,12 +1078,12 @@ function App() {
             setShowScreenPicker(true);
         } else {
             // Tarayıcıda doğrudan getDisplayMedia kullan
-            const stream = await startScreenShare('', false);
+            const stream = await startScreenShare('', true);
             if (stream) {
                 // Video produce et
                 const screenTrack = stream.getVideoTracks()[0];
                 if (screenTrack) {
-                    const pid = await produceVideo(screenTrack);
+                    const pid = await produceVideo(screenTrack, { isScreen: true });
                     screenProducerIdRef.current = pid;
                     console.log('🖥️ Ekran paylaşımı video producer oluşturuldu:', pid);
                 }
@@ -1040,10 +1102,10 @@ function App() {
     /**
      * Ekran kaynağı seçildiğinde
      */
-    const handleScreenSourceSelect = async (sourceId: string) => {
+    const handleScreenSourceSelect = async (sourceId: string, includeAudio: boolean = true) => {
         setShowScreenPicker(false);
 
-        const stream = await startScreenShare(sourceId, false);
+        const stream = await startScreenShare(sourceId, includeAudio);
         if (stream) {
             // Video produce et
             const screenTrack = stream.getVideoTracks()[0];
@@ -1531,9 +1593,10 @@ function App() {
                                                         ) : (
                                                             (() => {
                                                                 // 1. Zaten izlediğimiz bir yayın var mı?
-                                                                const screenConsumer = consumers.find(c => c.appData?.isScreen);
+                                                                const screenConsumer = consumers.find(c => c.appData?.isScreen && c.kind === 'video');
                                                                 if (screenConsumer) {
                                                                     const owner = peers.find(p => p.id === screenConsumer.peerId);
+                                                                    const effectiveStreamVolume = isStreamMuted ? 0 : streamVolume;
                                                                     return (
                                                                         <div className="video-container remote-screen-share"
                                                                             onContextMenu={(e) => {
@@ -1544,11 +1607,53 @@ function App() {
                                                                                     peerId: screenConsumer.peerId
                                                                                 });
                                                                             }}
+                                                                            onDoubleClick={(e) => {
+                                                                                const target = e.currentTarget;
+                                                                                if (document.fullscreenElement) {
+                                                                                    document.exitFullscreen();
+                                                                                } else {
+                                                                                    target.requestFullscreen().catch(err => console.error('Fullscreen error:', err));
+                                                                                }
+                                                                            }}
                                                                         >
                                                                             <VideoPlayer stream={screenConsumer.stream} />
                                                                             <div className="video-label">
                                                                                 <MonitorIcon size={13} />
                                                                                 <span>{owner?.username || 'Biri'} Ekran Paylaşıyor</span>
+                                                                            </div>
+                                                                            <div
+                                                                                className="remote-stream-controls"
+                                                                                onClick={(e) => e.stopPropagation()}
+                                                                                onDoubleClick={(e) => e.stopPropagation()}
+                                                                            >
+                                                                                <div className="stream-volume-pill" title="Yayın Sesi">
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        className={`stream-mute-btn ${effectiveStreamVolume === 0 ? 'muted' : ''}`}
+                                                                                        onClick={handleToggleStreamMute}
+                                                                                        title={effectiveStreamVolume === 0 ? 'Yayın Sesini Aç' : 'Yayın Sesini Kapat'}
+                                                                                    >
+                                                                                        {effectiveStreamVolume === 0 ? <VolumeMuteIcon size={15} /> : <VolumeIcon size={15} />}
+                                                                                    </button>
+                                                                                    <input
+                                                                                        type="range"
+                                                                                        min="0"
+                                                                                        max="100"
+                                                                                        value={effectiveStreamVolume}
+                                                                                        onChange={(e) => handleStreamVolumeChange(Number(e.target.value))}
+                                                                                        title={`Yayın Sesi: ${effectiveStreamVolume}%`}
+                                                                                    />
+                                                                                    <span className="stream-volume-value">{effectiveStreamVolume}%</span>
+                                                                                </div>
+                                                                                <button
+                                                                                    type="button"
+                                                                                    className="leave-stream-btn"
+                                                                                    onClick={() => handleLeaveStream(screenConsumer.peerId, screenConsumer.producerId)}
+                                                                                    title="Yayından çık"
+                                                                                >
+                                                                                    <PhoneOffIcon size={14} />
+                                                                                    <span>Yayından Çık</span>
+                                                                                </button>
                                                                             </div>
                                                                         </div>
                                                                     );
@@ -1868,12 +1973,22 @@ function App() {
 
                                 {/* Audio Elements for Remote Streams (GÖRÜNMEZ AMA SES VERİR) */}
                                 {/* Normal kullanıcı sesleri */}
-                                {consumers.filter(c => c.kind === 'audio' && !c.appData?.isBot).map(consumer => (
+                                {consumers.filter(c => c.kind === 'audio' && !c.appData?.isBot && !c.appData?.isScreen).map(consumer => (
                                     <AudioPlayer
                                         key={consumer.id}
                                         stream={consumer.stream}
                                         muted={isDeafened}
                                         volume={Math.min(100, Math.round(((userVolumes[consumer.peerId] ?? 100) * speakerVolume) / 100))}
+                                        speakerId={activeSpeakerId}
+                                    />
+                                ))}
+                                {/* Ekran paylaşımı yayın sesleri (bağımsız ses ayarı) */}
+                                {consumers.filter(c => c.kind === 'audio' && !c.appData?.isBot && c.appData?.isScreen).map(consumer => (
+                                    <AudioPlayer
+                                        key={consumer.id}
+                                        stream={consumer.stream}
+                                        muted={isDeafened || isStreamMuted || streamVolume === 0}
+                                        volume={Math.min(100, Math.round((streamVolume * speakerVolume) / 100))}
                                         speakerId={activeSpeakerId}
                                     />
                                 ))}
@@ -1900,7 +2015,7 @@ function App() {
                     style={{ top: contextMenu.y, left: contextMenu.x }}
                     onClick={(e) => e.stopPropagation()}
                 >
-                    <div className="context-menu-title">Ses Seviyesi</div>
+                    <div className="context-menu-title">Kullanıcı Sesi</div>
                     <div className="context-menu-slider-row">
                         <span>🔊</span>
                         <input
@@ -1912,6 +2027,22 @@ function App() {
                         />
                         <span className="context-menu-value">{userVolumes[contextMenu.peerId] ?? 100}%</span>
                     </div>
+                    {consumers.some(c => c.peerId === contextMenu.peerId && c.appData?.isScreen) && (
+                        <>
+                            <div className="context-menu-title" style={{ marginTop: 10 }}>Yayın Sesi</div>
+                            <div className="context-menu-slider-row">
+                                <span>🖥️</span>
+                                <input
+                                    type="range"
+                                    min="0"
+                                    max="100"
+                                    value={isStreamMuted ? 0 : streamVolume}
+                                    onChange={(e) => handleStreamVolumeChange(Number(e.target.value))}
+                                />
+                                <span className="context-menu-value">{isStreamMuted ? 0 : streamVolume}%</span>
+                            </div>
+                        </>
+                    )}
                 </div>
             )}
         </div>

@@ -18,13 +18,14 @@ interface DesktopSource {
 
 interface ScreenSharePickerProps {
     sources: DesktopSource[];
-    onSelect: (sourceId: string) => void;
+    onSelect: (sourceId: string, includeAudio: boolean) => void;
     onCancel: () => void;
 }
 
 export function ScreenSharePicker({ sources, onSelect, onCancel }: ScreenSharePickerProps) {
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [filter, setFilter] = useState<'all' | 'screen' | 'window'>('all');
+    const [includeAudio, setIncludeAudio] = useState(true);
 
     // Escape tuşu ile kapat
     useEffect(() => {
@@ -47,7 +48,7 @@ export function ScreenSharePicker({ sources, onSelect, onCancel }: ScreenSharePi
 
     const handleShare = () => {
         if (selectedId) {
-            onSelect(selectedId);
+            onSelect(selectedId, includeAudio);
         }
     };
 
@@ -125,17 +126,33 @@ export function ScreenSharePicker({ sources, onSelect, onCancel }: ScreenSharePi
                 </div>
 
                 <div className="screen-picker-footer">
-                    <button type="button" className="cancel-button" onClick={onCancel}>
-                        İptal
-                    </button>
-                    <button
-                        type="button"
-                        className="share-button"
-                        onClick={handleShare}
-                        disabled={!selectedId}
-                    >
-                        Yayını Başlat
-                    </button>
+                    <label className="audio-share-toggle">
+                        <input
+                            type="checkbox"
+                            checked={includeAudio}
+                            onChange={(e) => setIncludeAudio(e.target.checked)}
+                        />
+                        <span className="audio-toggle-track" aria-hidden="true">
+                            <span className="audio-toggle-thumb" />
+                        </span>
+                        <span className="audio-toggle-copy">
+                            <strong>Sistem Sesini Paylaş</strong>
+                            <small>Uygulama içi sesler hariç tutulur</small>
+                        </span>
+                    </label>
+                    <div className="screen-picker-actions">
+                        <button type="button" className="cancel-button" onClick={onCancel}>
+                            İptal
+                        </button>
+                        <button
+                            type="button"
+                            className="share-button"
+                            onClick={handleShare}
+                            disabled={!selectedId}
+                        >
+                            Yayını Başlat
+                        </button>
+                    </div>
                 </div>
             </div>
         </div>

@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, session } = require('electron');
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
+const { spawn } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const log = require('electron-log');
 
@@ -225,6 +226,7 @@ ipcMain.on('install-update', () => {
  * Tüm pencereler kapandığında
  */
 app.on('window-all-closed', () => {
+    stopLoopbackProcess();
     // macOS'ta Command+Q yapılana kadar uygulamayı açık tut
     if (process.platform !== 'darwin') {
         app.quit();
@@ -287,6 +289,109 @@ setTimeout(() => {
 // Uygulama kapanırken hook'u durdur
 app.on('will-quit', () => {
     uIOhook.stop();
+    stopLoopbackProcess();
+});
+
+// ==========================================
+// Windows WASAPI Process Loopback (Self-Excluded System Audio)
+// ==========================================
+let loopbackProcess = null;
+
+function getAudioLoopbackPath() {
+    const raw = path.join(__dirname, 'bin', 'AudioLoopback.exe');
+    return app.isPackaged ? raw.replace('app.asar', 'app.asar.unpacked') : raw;
+}
+
+function stopLoopbackProcess() {
+    const proc = loopbackProcess;
+    loopbackProcess = null;
+    if (proc && !proc.killed) {
+        try {
+            proc.kill();
+        } catch (err) {
+            log.warn('⚠️ AudioLoopback durdurulamadı:', err);
+        }
+    }
+}
+
+ipcMain.handle('start-process-loopback', async (event) => {
+    if (process.platform !== 'win32') {
+        return { success: false, error: 'Unsupported platform' };
+    }
+
+    stopLoopbackProcess();
+
+    const exePath = getAudioLoopbackPath();
+    if (!fs.existsSync(exePath)) {
+        log.error('❌ AudioLoopback.exe bulunamadı:', exePath);
+        return { success: false, error: 'AudioLoopback.exe bulunamadı' };
+    }
+
+    return new Promise((resolve) => {
+        let settled = false;
+        let stderrText = '';
+        let remainder = Buffer.alloc(0);
+
+        const finish = (result) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeoutId);
+            resolve(result);
+        };
+
+        const proc = spawn(exePath, [String(process.pid)], {
+            windowsHide: true,
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        loopbackProcess = proc;
+
+        const timeoutId = setTimeout(() => {
+            if (!settled) {
+                log.error('❌ AudioLoopback başlatma zaman aşımı');
+                if (loopbackProcess === proc) stopLoopbackProcess();
+                finish({ success: false, error: 'Loopback start timeout' });
+            }
+        }, 2500);
+
+        proc.stderr.on('data', (chunk) => {
+            stderrText += chunk.toString('utf8');
+            if (stderrText.includes('READY')) {
+                log.info('🔊 Process-excluded WASAPI loopback aktif (exclude PID tree:', process.pid, ')');
+                finish({ success: true });
+            }
+        });
+
+        proc.stdout.on('data', (chunk) => {
+            if (loopbackProcess !== proc) return;
+            const buf = remainder.length > 0 ? Buffer.concat([remainder, chunk]) : chunk;
+            const alignedLen = buf.length - (buf.length % 8);
+            remainder = alignedLen < buf.length ? Buffer.from(buf.subarray(alignedLen)) : Buffer.alloc(0);
+
+            if (alignedLen > 0 && !event.sender.isDestroyed()) {
+                event.sender.send('process-loopback-audio', buf.subarray(0, alignedLen));
+            }
+        });
+
+        proc.on('error', (err) => {
+            log.error('❌ AudioLoopback process hatası:', err);
+            if (loopbackProcess === proc) loopbackProcess = null;
+            finish({ success: false, error: err.message });
+        });
+
+        proc.on('exit', (code) => {
+            if (loopbackProcess === proc) loopbackProcess = null;
+            if (!settled) {
+                const errMsg = stderrText.trim() || `Exited with code ${code}`;
+                log.error('❌ AudioLoopback erken kapandı:', errMsg);
+                finish({ success: false, error: errMsg });
+            }
+        });
+    });
+});
+
+ipcMain.handle('stop-process-loopback', async () => {
+    stopLoopbackProcess();
+    return { success: true };
 });
 
 // IPC: Open External Link

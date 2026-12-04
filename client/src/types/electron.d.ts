@@ -14,6 +14,9 @@ interface DesktopSource {
 
 interface ElectronAPI {
     getDesktopSources: () => Promise<DesktopSource[]>;
+    startProcessLoopback: () => Promise<{ success: boolean; error?: string }>;
+    stopProcessLoopback: () => Promise<{ success: boolean }>;
+    onProcessLoopbackAudio: (callback: (chunk: Uint8Array) => void) => () => void;
     platform: string;
     electronVersion: string;
     minimizeWindow: () => void;

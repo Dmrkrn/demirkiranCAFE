@@ -267,6 +267,20 @@ export class SignalingGateway implements OnGatewayConnection, OnGatewayDisconnec
         return { success: true };
     }
 
+    @SubscribeMessage('closeConsumer')
+    handleCloseConsumer(
+        @ConnectedSocket() client: Socket,
+        @MessageBody() data: { consumerId: string },
+    ) {
+        if (!data?.consumerId) return { success: false };
+        const clientInfo = this.clients.get(client.id);
+        if (clientInfo) {
+            clientInfo.consumers = clientInfo.consumers.filter(id => id !== data.consumerId);
+        }
+        this.mediasoupService.closeConsumer(data.consumerId);
+        return { success: true };
+    }
+
     /**
      * 5. ADIM: Consume (Başka Birinin Medyasını Al)
      * ---------------------------------------------

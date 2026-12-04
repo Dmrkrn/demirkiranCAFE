@@ -215,11 +215,81 @@
 
 .screen-picker-footer {
     display: flex;
-    justify-content: flex-end;
-    gap: 10px;
+    justify-content: space-between;
+    align-items: center;
+    gap: 14px;
     padding: 14px 22px;
     border-top: 1px solid var(--border-color);
     background: rgba(10, 10, 14, 0.4);
+}
+
+.audio-share-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    user-select: none;
+}
+
+.audio-share-toggle input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+}
+
+.audio-toggle-track {
+    position: relative;
+    width: 38px;
+    height: 22px;
+    border-radius: var(--radius-full);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-color);
+    transition: all var(--transition-fast);
+    flex-shrink: 0;
+}
+
+.audio-toggle-thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--text-secondary);
+    transition: transform var(--transition-fast), background var(--transition-fast);
+}
+
+.audio-share-toggle input:checked + .audio-toggle-track {
+    background: rgba(249, 115, 22, 0.25);
+    border-color: var(--accent-primary);
+}
+
+.audio-share-toggle input:checked + .audio-toggle-track .audio-toggle-thumb {
+    transform: translateX(16px);
+    background: var(--accent-primary);
+}
+
+.audio-toggle-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.audio-toggle-copy strong {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.audio-toggle-copy small {
+    font-size: 0.7rem;
+    color: var(--text-muted);
+}
+
+.screen-picker-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
 }
 
 .cancel-button {

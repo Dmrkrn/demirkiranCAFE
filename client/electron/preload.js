@@ -21,6 +21,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getDesktopSources: () => ipcRenderer.invoke('get-desktop-sources'),
 
     /**
+     * Windows WASAPI Process-Excluded System Audio Loopback
+     */
+    startProcessLoopback: () => ipcRenderer.invoke('start-process-loopback'),
+    stopProcessLoopback: () => ipcRenderer.invoke('stop-process-loopback'),
+    onProcessLoopbackAudio: (callback) => {
+        const listener = (_event, chunk) => callback(chunk);
+        ipcRenderer.on('process-loopback-audio', listener);
+        return () => ipcRenderer.removeListener('process-loopback-audio', listener);
+    },
+
+    /**
      * Uygulama platform bilgisi
      */
     platform: process.platform,
