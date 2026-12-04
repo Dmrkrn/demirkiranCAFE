@@ -7,6 +7,7 @@
  */
 
 import { useEffect, useState } from 'react';
+import { MonitorIcon, CloseIcon, CheckIcon } from './Icons';
 import './ScreenSharePicker.css';
 
 interface DesktopSource {
@@ -54,35 +55,50 @@ export function ScreenSharePicker({ sources, onSelect, onCancel }: ScreenSharePi
         <div className="screen-picker-overlay" onClick={onCancel}>
             <div className="screen-picker-modal" onClick={e => e.stopPropagation()}>
                 <div className="screen-picker-header">
-                    <h2>🖥️ Ekran Paylaş</h2>
-                    <p>Hangi ekran veya pencereyi paylaşmak istiyorsun?</p>
+                    <div className="screen-picker-title-row">
+                        <div className="screen-picker-icon">
+                            <MonitorIcon size={18} />
+                        </div>
+                        <div>
+                            <h2>Ekran Paylaş</h2>
+                            <p>Paylaşmak istediğin ekranı veya pencereyi seç</p>
+                        </div>
+                    </div>
+                    <button type="button" className="screen-picker-close" onClick={onCancel} title="Kapat">
+                        <CloseIcon size={16} />
+                    </button>
                 </div>
 
                 <div className="screen-picker-filters">
-                    <button
-                        className={`filter-button ${filter === 'all' ? 'active' : ''}`}
-                        onClick={() => setFilter('all')}
-                    >
-                        Tümü
-                    </button>
-                    <button
-                        className={`filter-button ${filter === 'screen' ? 'active' : ''}`}
-                        onClick={() => setFilter('screen')}
-                    >
-                        Ekranlar
-                    </button>
-                    <button
-                        className={`filter-button ${filter === 'window' ? 'active' : ''}`}
-                        onClick={() => setFilter('window')}
-                    >
-                        Pencereler
-                    </button>
+                    <div className="filter-segmented">
+                        <button
+                            type="button"
+                            className={`filter-button ${filter === 'all' ? 'active' : ''}`}
+                            onClick={() => setFilter('all')}
+                        >
+                            Tümü
+                        </button>
+                        <button
+                            type="button"
+                            className={`filter-button ${filter === 'screen' ? 'active' : ''}`}
+                            onClick={() => setFilter('screen')}
+                        >
+                            Ekranlar
+                        </button>
+                        <button
+                            type="button"
+                            className={`filter-button ${filter === 'window' ? 'active' : ''}`}
+                            onClick={() => setFilter('window')}
+                        >
+                            Pencereler
+                        </button>
+                    </div>
                 </div>
 
                 <div className="screen-picker-grid">
                     {filteredSources.length === 0 ? (
                         <div className="no-sources">
-                            <span>😕</span>
+                            <MonitorIcon size={32} />
                             <p>Paylaşılabilir kaynak bulunamadı</p>
                         </div>
                     ) : (
@@ -94,6 +110,11 @@ export function ScreenSharePicker({ sources, onSelect, onCancel }: ScreenSharePi
                             >
                                 <div className="source-thumbnail">
                                     <img src={source.thumbnail} alt={source.name} />
+                                    {selectedId === source.id && (
+                                        <span className="source-check-badge">
+                                            <CheckIcon size={12} />
+                                        </span>
+                                    )}
                                 </div>
                                 <div className="source-name" title={source.name}>
                                     {source.name}
@@ -104,15 +125,16 @@ export function ScreenSharePicker({ sources, onSelect, onCancel }: ScreenSharePi
                 </div>
 
                 <div className="screen-picker-footer">
-                    <button className="cancel-button" onClick={onCancel}>
+                    <button type="button" className="cancel-button" onClick={onCancel}>
                         İptal
                     </button>
                     <button
+                        type="button"
                         className="share-button"
                         onClick={handleShare}
                         disabled={!selectedId}
                     >
-                        Paylaş
+                        Yayını Başlat
                     </button>
                 </div>
             </div>

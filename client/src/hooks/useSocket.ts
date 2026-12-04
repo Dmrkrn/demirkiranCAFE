@@ -40,6 +40,7 @@ interface UseSocketReturn {
     // Users
     peers: Array<{ id: string; username: string; deviceId?: string; isMicMuted?: boolean; isDeafened?: boolean; roomId?: string }>;
     fetchPeers: () => Promise<void>;
+    registrationLostTick: number;
     // updatePeerStatus sadece local state'i değil, sunucuyu da güncellesin diye ismini değiştirelim veya yeni metod ekleyelim
     // conflict olmaması için: sendStatusUpdate diyelim
     sendStatusUpdate: (status: { isMicMuted?: boolean; isDeafened?: boolean }) => void;
@@ -49,6 +50,7 @@ export function useSocket(): UseSocketReturn {
     const socketRef = useRef<Socket | null>(null);
     const [isConnected, setIsConnected] = useState(false);
     const [clientId, setClientId] = useState<string | null>(null);
+    const [registrationLostTick, setRegistrationLostTick] = useState(0);
 
     // Peer listesi
     const [peers, setPeers] = useState<Array<{ id: string; username: string; deviceId?: string; isMicMuted?: boolean; isDeafened?: boolean; roomId?: string }>>([]);
@@ -79,6 +81,12 @@ export function useSocket(): UseSocketReturn {
         socket.on('connect', () => {
             console.log('🔌 WebSocket bağlantısı kuruldu!');
             setIsConnected(true);
+            socket.emit('getUsers', undefined, (response: any) => {
+                if (response && Array.isArray(response.users)) {
+                    const activeUsers = response.users.filter((u: any) => Boolean(u.deviceId || (u.username && u.username !== 'Anonim')));
+                    setPeers(activeUsers);
+                }
+            });
         });
 
         // Sunucudan hoşgeldin mesajı
@@ -86,7 +94,28 @@ export function useSocket(): UseSocketReturn {
             console.log('👋 Sunucu mesajı:', data.message);
             console.log('🆔 Client ID:', data.clientId);
             setClientId(data.clientId);
+            socket.emit('getUsers', undefined, (response: any) => {
+                if (response && Array.isArray(response.users)) {
+                    const activeUsers = response.users.filter((u: any) => Boolean(u.deviceId || (u.username && u.username !== 'Anonim')));
+                    setPeers(activeUsers);
+                }
+            });
         });
+
+        // Periyodik peer listesi senkronizasyonu (oda listesi her zaman güncel kalsın)
+        const syncInterval = setInterval(() => {
+            if (socket.connected) {
+                socket.emit('getUsers', undefined, (response: any) => {
+                    if (response && Array.isArray(response.users)) {
+                        const activeUsers = response.users.filter((u: any) => Boolean(u.deviceId || (u.username && u.username !== 'Anonim')));
+                        setPeers(activeUsers);
+                        if (response.selfRegistered === false) {
+                            setRegistrationLostTick((t) => t + 1);
+                        }
+                    }
+                });
+            }
+        }, 5000);
 
         // Bağlantı koptuğunda
         socket.on('disconnect', (reason) => {
@@ -141,6 +170,7 @@ export function useSocket(): UseSocketReturn {
 
         // Component unmount olduğunda bağlantıyı kapat
         return () => {
+            clearInterval(syncInterval);
             socket.disconnect();
             socketRef.current = null;
         };
@@ -185,9 +215,13 @@ export function useSocket(): UseSocketReturn {
      */
     const fetchPeers = useCallback(async () => {
         try {
-            const response = await request<{ users: Array<{ id: string; username: string; deviceId?: string; isMicMuted?: boolean; isDeafened?: boolean }> }, any>('getUsers');
-            if (response && response.users) {
-                setPeers(response.users);
+            const response = await request<{ users: Array<{ id: string; username: string; deviceId?: string; isMicMuted?: boolean; isDeafened?: boolean; roomId?: string }>; selfRegistered?: boolean }, any>('getUsers');
+            if (response && Array.isArray(response.users)) {
+                const activeUsers = response.users.filter((u: any) => Boolean(u.deviceId || (u.username && u.username !== 'Anonim')));
+                setPeers(activeUsers);
+                if (response.selfRegistered === false) {
+                    setRegistrationLostTick((t) => t + 1);
+                }
             }
         } catch (error) {
             console.error('Kullanıcı listesi alınamadı:', error);
@@ -217,6 +251,7 @@ export function useSocket(): UseSocketReturn {
         emit,
         request,
         fetchPeers,
+        registrationLostTick,
         sendStatusUpdate,
         onChatMessage,
     };

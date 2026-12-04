@@ -52,6 +52,8 @@
 
 .ping-value {
     font-size: 11px;
-    color: var(--text-muted, #a0a0a0);
+    font-weight: 500;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
     min-width: 35px;
 }

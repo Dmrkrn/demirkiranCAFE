@@ -93,8 +93,8 @@ export class SignalingGateway implements OnGatewayConnection, OnGatewayDisconnec
         // Client bilgilerini sil
         this.clients.delete(client.id);
 
-        // Diğer client'lara haber ver (Sadece o odadakilere)
-        this.server.to(roomId).emit('peer-left', { peerId: client.id });
+        // Diğer client'lara haber ver (Tüm bağlı kullanıcılara bildir ki sol panel güncel kalsın)
+        this.server.emit('peer-left', { peerId: client.id, roomId });
     }
 
     /**
@@ -415,12 +415,9 @@ export class SignalingGateway implements OnGatewayConnection, OnGatewayDisconnec
             clientInfo.username = data.username;
             (client as any).username = data.username; // Music-bot gateway'in de okuyabilmesi için socket'e de yaz
 
-            // Socket.io odasına katıl
-            // Önceki odalardan çık ve o odalardaki kullanıcılara haber ver
+            // Önceki odalardan çık
             client.rooms.forEach(r => {
                 if (r !== client.id) {
-                    // Eski odaya "peer-left" gönder (diğer kullanıcılar görsün)
-                    client.to(r).emit('peer-left', { peerId: client.id });
                     client.leave(r);
                 }
             });
@@ -428,14 +425,41 @@ export class SignalingGateway implements OnGatewayConnection, OnGatewayDisconnec
 
             this.logger.log(`👤 Kullanıcı katıldı: ${client.id} -> ${data.username} @ ${roomId}`);
 
-            // Diğer client'lara haber ver (Sadece o odadakiler duysun/görsün)
-            client.to(roomId).emit('peer-joined', {
+            // Tüm bağlı client'lara haber ver (sidebar oda listesi tüm odalar için güncellensin)
+            client.broadcast.emit('peer-joined', {
                 peerId: client.id,
                 username: data.username,
                 deviceId: data.deviceId,
                 roomId: roomId
             });
         }
+        return { success: true };
+    }
+
+    /**
+     * Odadan Ayrıl (Socket bağlantısını koruyarak temizlik yap)
+     */
+    @SubscribeMessage('leaveRoom')
+    handleLeaveRoom(@ConnectedSocket() client: Socket) {
+        const clientInfo = this.clients.get(client.id);
+        const prevRoomId = (clientInfo as any)?.roomId || 'main';
+
+        this.mediasoupService.cleanupClient(client.id);
+
+        client.rooms.forEach(r => {
+            if (r !== client.id) {
+                client.leave(r);
+            }
+        });
+
+        if (clientInfo) {
+            clientInfo.username = undefined;
+            (clientInfo as any).roomId = undefined;
+            clientInfo.producers = [];
+            clientInfo.consumers = [];
+        }
+
+        this.server.emit('peer-left', { peerId: client.id, roomId: prevRoomId });
         return { success: true };
     }
 
@@ -492,7 +516,7 @@ export class SignalingGateway implements OnGatewayConnection, OnGatewayDisconnec
     @SubscribeMessage('getUsers')
     handleGetUsers(@ConnectedSocket() client: Socket) {
         const users = Array.from(this.clients.entries())
-            .filter(([id]) => id !== client.id)
+            .filter(([id, info]) => id !== client.id && Boolean(info.username))
             .map(([id, info]) => ({
                 id,
                 username: info.username || 'Anonim',
@@ -502,6 +526,9 @@ export class SignalingGateway implements OnGatewayConnection, OnGatewayDisconnec
                 isDeafened: (info as any).isDeafened,
             }));
 
-        return { users };
+        return {
+            users,
+            selfRegistered: Boolean(this.clients.get(client.id)?.username),
+        };
     }
 }

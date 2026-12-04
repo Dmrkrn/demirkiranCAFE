@@ -1,10 +1,26 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import {
+    MusicIcon,
+    PlayIcon,
+    PauseIcon,
+    SkipForwardIcon,
+    StopIcon,
+    VolumeIcon,
+    VolumeMuteIcon,
+    SearchIcon,
+    PlusIcon,
+    GripIcon,
+    CloseIcon,
+    SpinnerIcon,
+} from './Icons';
 import './MusicPlayer.css';
 
 interface MusicPlayerProps {
     socket: any;
     request: <T, R>(event: string, data?: T) => Promise<R>;
     isDeafened?: boolean;
+    speakerId?: string;
 }
 
 interface NowPlaying {
@@ -41,7 +57,7 @@ function extractVideoId(url: string): string | null {
 }
 
 export function MusicPlayer({
-    socket, request, isDeafened = false,
+    socket, request, isDeafened = false, speakerId,
 }: MusicPlayerProps) {
     const [nowPlaying, setNowPlaying] = useState<NowPlaying | null>(null);
     const [queue, setQueue] = useState<QueueItem[]>([]);
@@ -167,6 +183,9 @@ export function MusicPlayer({
             const audio = audioRef.current;
             audio.crossOrigin = "anonymous";
             audio.volume = localMuted || isDeafened ? 0 : localVolume / 100;
+            if (speakerId && speakerId !== 'default' && (audio as any).setSinkId) {
+                (audio as any).setSinkId(speakerId).catch(() => {});
+            }
 
             // Senkronizasyon (İleri sarma)
             if (nowPlaying.startedAt) {
@@ -320,6 +339,13 @@ export function MusicPlayer({
         }
     }, [localVolume, localMuted, isDeafened]);
 
+    // Seçili hoparlör değiştiğinde müzik sesini yönlendir
+    useEffect(() => {
+        if (audioRef.current && speakerId && speakerId !== 'default' && (audioRef.current as any).setSinkId) {
+            (audioRef.current as any).setSinkId(speakerId).catch(() => {});
+        }
+    }, [speakerId]);
+
     // ========================
     // Socket Events
     // ========================
@@ -445,24 +471,33 @@ export function MusicPlayer({
     // ========================
     // Render
     // ========================
+    const thumbUrl = nowPlaying
+        ? (nowPlaying.thumbnail || (extractVideoId(nowPlaying.url) ? `https://i.ytimg.com/vi/${extractVideoId(nowPlaying.url)}/hqdefault.jpg` : ''))
+        : '';
+
     return (
         <>
             {/* Sidebar Butonu */}
             <button
-                className={`room-btn ${nowPlaying ? 'has-music' : ''}`}
+                type="button"
+                className={`nav-item music-nav-btn ${isPanelOpen ? 'active' : ''} ${nowPlaying ? 'has-music' : ''}`}
                 onClick={() => setIsPanelOpen(!isPanelOpen)}
-                style={{
-                    padding: '5px',
-                    fontSize: '0.8rem',
-                    cursor: 'pointer',
-                    background: isPanelOpen ? '#6d28d9' : '#44337a',
-                    color: 'white',
-                    border: 'none',
-                    borderRadius: '4px',
-                    width: '100%',
-                }}
+                title={nowPlaying ? `${nowPlaying.title} (${nowPlaying.requestedBy})` : 'Müzik Botu'}
             >
-                🎵 {nowPlaying ? `${nowPlaying.title.slice(0, 20)}${nowPlaying.title.length > 20 ? '...' : ''} (👤 ${nowPlaying.requestedBy})` : 'Müzik Botu'}
+                <span className="nav-icon-box">
+                    <MusicIcon size={16} />
+                </span>
+                <span className="music-nav-text">
+                    <span className="music-nav-label">Müzik Botu</span>
+                    {nowPlaying && <span className="music-nav-sub">{nowPlaying.title}</span>}
+                </span>
+                {nowPlaying && (
+                    <span className={`music-eq ${isPlaying ? 'playing' : 'paused'}`} aria-hidden="true">
+                        <i />
+                        <i />
+                        <i />
+                    </span>
+                )}
             </button>
 
             {/* YouTube Player - HER ZAMAN DOM'da, asla unmount edilmez */}
@@ -470,8 +505,8 @@ export function MusicPlayer({
                 <div id="yt-music-player"></div>
             </div>
 
-            {/* Sürüklenebilir Panel */}
-            {isPanelOpen && (
+            {/* Sürüklenebilir Stüdyo Panel */}
+            {isPanelOpen && createPortal(
                 <div
                     className="music-panel"
                     style={{
@@ -484,45 +519,143 @@ export function MusicPlayer({
                         className="music-panel-header"
                         onMouseDown={handleDragStart}
                     >
-                        <span className="music-panel-title">
-                            🎵 Müzik Botu
-                        </span>
-                        <div className="music-panel-header-controls">
+                        <div className="music-panel-title-wrap">
+                            <span className="music-panel-title-icon">
+                                <MusicIcon size={15} />
+                            </span>
+                            <span className="music-panel-title">Müzik Botu</span>
                             {nowPlaying && (
-                                <>
-                                    <button onClick={togglePlayPause} className="panel-ctrl-btn" title="Duraklat/Devam">
-                                        {isPlaying ? '⏸' : '▶'}
-                                    </button>
-                                    <button onClick={handleSkip} className="panel-ctrl-btn" title="Atla">⏭</button>
-                                    <button onClick={handleStop} className="panel-ctrl-btn danger" title="Durdur">⏹</button>
-                                </>
+                                <span className={`music-live-badge ${isPlaying ? 'playing' : ''}`}>
+                                    {isPlaying ? 'CANLI' : 'DURAKLATILDI'}
+                                </span>
                             )}
+                        </div>
+                        <div className="music-panel-header-controls" onMouseDown={(e) => e.stopPropagation()}>
                             <button
+                                type="button"
                                 onClick={() => setIsPanelOpen(false)}
                                 className="panel-ctrl-btn close"
                                 title="Alta Al"
-                            >✕</button>
+                            >
+                                <CloseIcon size={15} />
+                            </button>
                         </div>
                     </div>
 
-                    {/* Now Playing Bilgisi (YouTube player gizli div'de çalıyor) */}
-                    {nowPlaying && (
-                        <div className="music-panel-now-playing">
-                            <div className="music-panel-track-info">
-                                <div className="music-panel-track-title">{nowPlaying.title}</div>
-                                <div className="music-panel-track-requester">👤 {nowPlaying.requestedBy}</div>
+                    {/* Hero Now Playing Kartı */}
+                    <div className={`music-hero-card ${nowPlaying ? 'has-track' : 'empty'}`}>
+                        {nowPlaying ? (
+                            <>
+                                {thumbUrl && (
+                                    <div
+                                        className="music-hero-backdrop"
+                                        style={{ backgroundImage: `url(${thumbUrl})` }}
+                                    />
+                                )}
+                                <div className="music-hero-content">
+                                    <div className="music-hero-thumb">
+                                        {thumbUrl ? (
+                                            <img src={thumbUrl} alt={nowPlaying.title} />
+                                        ) : (
+                                            <MusicIcon size={22} />
+                                        )}
+                                    </div>
+                                    <div className="music-hero-meta">
+                                        <div className="music-panel-track-title" title={nowPlaying.title}>
+                                            {nowPlaying.title}
+                                        </div>
+                                        <div className="music-hero-footer">
+                                            <span className="music-panel-track-requester">
+                                                Ekleyen: {nowPlaying.requestedBy}
+                                            </span>
+                                            <div className="music-transport">
+                                                <button
+                                                    type="button"
+                                                    onClick={togglePlayPause}
+                                                    className="transport-btn primary"
+                                                    title={isPlaying ? 'Duraklat' : 'Oynat'}
+                                                >
+                                                    {isPlaying ? <PauseIcon size={15} /> : <PlayIcon size={15} />}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={handleSkip}
+                                                    className="transport-btn"
+                                                    title="Sonraki Şarkı"
+                                                >
+                                                    <SkipForwardIcon size={15} />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={handleStop}
+                                                    className="transport-btn danger"
+                                                    title="Durdur ve Temizle"
+                                                >
+                                                    <StopIcon size={13} />
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </>
+                        ) : (
+                            <div className="music-hero-empty">
+                                <div className="music-hero-empty-icon">
+                                    <MusicIcon size={20} />
+                                </div>
+                                <div className="music-hero-empty-text">
+                                    <strong>Şu an bir şey çalmıyor</strong>
+                                    <span>Odadaki herkesle senkron müzik dinle</span>
+                                </div>
                             </div>
+                        )}
+                    </div>
+
+                    {/* Şarkı Ekle */}
+                    <div className="music-panel-input-wrap">
+                        <div className="music-panel-input">
+                            <SearchIcon size={15} className="music-input-icon" />
+                            <input
+                                type="text"
+                                placeholder="Şarkı adı veya YouTube linki..."
+                                value={urlInput}
+                                onChange={(e) => setUrlInput(e.target.value)}
+                                onKeyDown={(e) => e.key === 'Enter' && handlePlayRequest()}
+                                disabled={isLoading}
+                            />
+                            <button
+                                type="button"
+                                onClick={handlePlayRequest}
+                                disabled={isLoading || !urlInput.trim()}
+                                className="music-add-btn"
+                            >
+                                {isLoading ? (
+                                    <SpinnerIcon size={15} />
+                                ) : (
+                                    <>
+                                        <PlusIcon size={14} />
+                                        <span>Ekle</span>
+                                    </>
+                                )}
+                            </button>
                         </div>
-                    )}
+                    </div>
+
+                    {statusMessage && <div className="music-panel-status">{statusMessage}</div>}
 
                     {/* Volume */}
                     <div className="music-panel-volume">
                         <button
+                            type="button"
                             onClick={() => setLocalMuted(!localMuted)}
-                            className="panel-ctrl-btn"
-                            style={{ fontSize: '14px' }}
+                            className={`panel-ctrl-btn ${localMuted || isDeafened ? 'muted' : ''}`}
+                            title={localMuted ? 'Sesi Aç' : 'Sesi Kapat'}
                         >
-                            {localMuted || isDeafened ? '🔇' : localVolume > 50 ? '🔊' : '🔉'}
+                            {localMuted || isDeafened || localVolume === 0 ? (
+                                <VolumeMuteIcon size={16} />
+                            ) : (
+                                <VolumeIcon size={16} />
+                            )}
                         </button>
                         <input
                             type="range" min="0" max="100"
@@ -533,90 +666,75 @@ export function MusicPlayer({
                         <span className="volume-value">{localVolume}%</span>
                     </div>
 
-                    {/* Şarkı Ekle */}
-                    <div className="music-panel-input">
-                        <input
-                            type="text"
-                            placeholder="Şarkı adı veya YouTube linki..."
-                            value={urlInput}
-                            onChange={(e) => setUrlInput(e.target.value)}
-                            onKeyDown={(e) => e.key === 'Enter' && handlePlayRequest()}
-                            disabled={isLoading}
-                        />
-                        <button onClick={handlePlayRequest} disabled={isLoading || !urlInput.trim()} className="panel-ctrl-btn add">
-                            {isLoading ? '⏳' : '▶'}
-                        </button>
-                    </div>
-
-                    {statusMessage && <div className="music-panel-status">{statusMessage}</div>}
-
                     {/* Queue */}
                     {queue.length > 0 && (
                         <div className="music-panel-queue">
-                            <div className="music-panel-queue-label">📋 Sırada ({queue.length})</div>
-                            {queue.map((item, i) => (
-                                <div
-                                    key={`${i}-${item.title}`}
-                                    className={`music-panel-queue-item ${draggingIndex === i ? 'dragging' : ''} ${dragOverIndex === i ? 'drag-over' : ''}`}
-                                    draggable
-                                    onDragStart={(e) => {
-                                        setDraggingIndex(i);
-                                        // required for firefox 
-                                        e.dataTransfer.setData('text/plain', i.toString());
-                                        e.dataTransfer.effectAllowed = 'move';
-                                    }}
-                                    onDragOver={(e) => {
-                                        e.preventDefault();
-                                        e.dataTransfer.dropEffect = 'move';
-                                        if (dragOverIndex !== i) setDragOverIndex(i);
-                                    }}
-                                    onDragLeave={(e) => {
-                                        e.preventDefault();
-                                        if (dragOverIndex === i) setDragOverIndex(null);
-                                    }}
-                                    onDrop={(e) => {
-                                        e.preventDefault();
-                                        if (draggingIndex !== null && draggingIndex !== i) {
-                                            handleSort(draggingIndex, i);
-                                        }
-                                        setDraggingIndex(null);
-                                        setDragOverIndex(null);
-                                    }}
-                                    onDragEnd={() => {
-                                        setDraggingIndex(null);
-                                        setDragOverIndex(null);
-                                    }}
-                                >
-                                    <span className="queue-idx">{i + 1}.</span>
-                                    <span className="queue-name">{item.title}</span>
-                                    <span className="queue-by">👤 {item.requestedBy}</span>
-                                    <div style={{ marginLeft: 'auto', display: 'flex', gap: '4px', alignItems: 'center' }}>
-                                        <button
-                                            onClick={() => handleRemove(i)}
-                                            className="panel-ctrl-btn danger"
-                                            style={{ width: '20px', height: '20px', padding: 0, fontSize: '10px' }}
-                                            title="Kuyruktan Çıkar"
-                                        >
-                                            ✕
-                                        </button>
-                                        <div
-                                            title="Tut ve sürükle"
-                                            style={{ cursor: 'grab', fontSize: '14px', color: '#94a3b8', padding: '0 4px', userSelect: 'none' }}
-                                        >
-                                            ☰
+                            <div className="music-panel-queue-header">
+                                <span className="music-panel-queue-label">Sıradaki Şarkılar</span>
+                                <span className="music-queue-count">{queue.length}</span>
+                            </div>
+                            <div className="music-panel-queue-list">
+                                {queue.map((item, i) => (
+                                    <div
+                                        key={`${i}-${item.title}`}
+                                        className={`music-panel-queue-item ${draggingIndex === i ? 'dragging' : ''} ${dragOverIndex === i ? 'drag-over' : ''}`}
+                                        draggable
+                                        onDragStart={(e) => {
+                                            setDraggingIndex(i);
+                                            // required for firefox 
+                                            e.dataTransfer.setData('text/plain', i.toString());
+                                            e.dataTransfer.effectAllowed = 'move';
+                                        }}
+                                        onDragOver={(e) => {
+                                            e.preventDefault();
+                                            e.dataTransfer.dropEffect = 'move';
+                                            if (dragOverIndex !== i) setDragOverIndex(i);
+                                        }}
+                                        onDragLeave={(e) => {
+                                            e.preventDefault();
+                                            if (dragOverIndex === i) setDragOverIndex(null);
+                                        }}
+                                        onDrop={(e) => {
+                                            e.preventDefault();
+                                            if (draggingIndex !== null && draggingIndex !== i) {
+                                                handleSort(draggingIndex, i);
+                                            }
+                                            setDraggingIndex(null);
+                                            setDragOverIndex(null);
+                                        }}
+                                        onDragEnd={() => {
+                                            setDraggingIndex(null);
+                                            setDragOverIndex(null);
+                                        }}
+                                    >
+                                        <span className="queue-idx">{i + 1}</span>
+                                        <div className="queue-info">
+                                            <span className="queue-name" title={item.title}>{item.title}</span>
+                                            <span className="queue-by">{item.requestedBy}</span>
+                                        </div>
+                                        <div className="queue-actions">
+                                            <button
+                                                type="button"
+                                                onClick={() => handleRemove(i)}
+                                                className="queue-remove-btn"
+                                                title="Kuyruktan Çıkar"
+                                            >
+                                                <CloseIcon size={13} />
+                                            </button>
+                                            <div
+                                                className="queue-drag-handle"
+                                                title="Tut ve sürükle"
+                                            >
+                                                <GripIcon size={14} />
+                                            </div>
                                         </div>
                                     </div>
-                                </div>
-                            ))}
+                                ))}
+                            </div>
                         </div>
                     )}
-
-                    {!nowPlaying && !queue.length && (
-                        <div className="music-panel-empty">
-                            Henüz müzik yok. Yukarıdan bir şarkı ekle!
-                        </div>
-                    )}
-                </div>
+                </div>,
+                document.body
             )}
         </>
     );

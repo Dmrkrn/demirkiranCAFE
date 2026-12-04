@@ -1,5 +1,5 @@
 import { useRef, useEffect, useState, useCallback } from 'react';
-import logo from './assets/logo.png';
+import logo from './assets/logo.svg';
 import { useSocket, useMediasoup, useMediaDevices, useScreenShare, useVoiceActivity, useQualitySettings, usePing } from './hooks';
 import { useAudioLevel } from './hooks/useAudioLevel';
 import { ScreenSharePicker } from './components/ScreenSharePicker';
@@ -10,10 +10,49 @@ import { PingMeter } from './components/PingMeter';
 import { SettingsPanel, loadKeybinds } from './components/SettingsPanel';
 import UpdateNotifier from './components/UpdateNotifier';
 import { MusicPlayer } from './components/MusicPlayer';
-import { playMuteSound, playUnmuteSound, playDeafenSound, playUndeafenSound, playJoinSound, playLeaveSound } from './utils/sounds';
+import {
+    playMuteSound,
+    playUnmuteSound,
+    playDeafenSound,
+    playUndeafenSound,
+    playJoinSound,
+    playLeaveSound,
+    playChatSound,
+    playDisconnectSound,
+    playReconnectSound,
+    setSoundOutputDevice,
+    getChatVolume,
+    setChatVolume,
+} from './utils/sounds';
+import { resolvePreferredDeviceId, getStoredNumber } from './utils/deviceStorage';
 import EmojiPicker, { EmojiClickData, Theme, EmojiStyle } from 'emoji-picker-react';
 import { LinkifiedText } from './components/LinkifiedText';
-import { MicIcon, MicOffIcon, HeadphonessIcon, HeadphonesOffIcon, VideoIcon, PaperclipIcon } from './components/Icons';
+import {
+    MicIcon,
+    MicOffIcon,
+    HeadphonessIcon,
+    HeadphonesOffIcon,
+    VideoIcon,
+    PaperclipIcon,
+    HomeIcon,
+    DoorIcon,
+    WrenchIcon,
+    FilmIcon,
+    SettingsIcon,
+    MonitorIcon,
+    CameraIcon,
+    CameraOffIcon,
+    PhoneOffIcon,
+    SendIcon,
+    SmileIcon,
+    ChatIcon,
+    MusicIcon,
+    UserIcon,
+    LockIcon,
+    ExternalLinkIcon,
+    VolumeIcon,
+    VolumeMuteIcon,
+} from './components/Icons';
 import { mapDomCodeToUiohook } from './utils/keymapping';
 import { getUserColor } from './utils/colors'; // Import color utility
 import './styles/App.css';
@@ -78,18 +117,51 @@ function App() {
 
     // Kullanıcı Ses Seviyeleri (0-100) - peerId -> volume
     const [userVolumes, setUserVolumes] = useState<Record<string, number>>({});
-    // Aktif Hoparlör ID
+    // Aktif Hoparlör ID (varsayılanı üzerine yazma, sadece kayıtlı varsa yükle)
     const [activeSpeakerId, setActiveSpeakerId] = useState<string>(() => {
-        return localStorage.getItem('demirkiran-active-speaker') || 'default';
+        return localStorage.getItem('demirkiran-active-speaker') || '';
     });
+    const [speakerVolume, setSpeakerVolume] = useState<number>(() => getStoredNumber('demirkiran-speaker-volume', 100));
+    const [chatVolume, setChatVolumeState] = useState<number>(() => getChatVolume());
 
-    // Hoparlör değiştiğinde kaydet
+    // Hoparlör değiştiğinde ses motoruna uygula
     useEffect(() => {
         if (activeSpeakerId) {
-            localStorage.setItem('demirkiran-active-speaker', activeSpeakerId);
-            console.log('🔊 Hoparlör tercihi kaydedildi:', activeSpeakerId);
+            setSoundOutputDevice(activeSpeakerId);
         }
     }, [activeSpeakerId]);
+
+    // Uygulama açılışında ve cihaz tak/çıkar anında kayıtlı hoparlörü ID/label ile geri çöz
+    useEffect(() => {
+        const resolveAudioOutput = async () => {
+            try {
+                const hasSavedSpeaker = Boolean(
+                    localStorage.getItem('demirkiran-active-speaker') ||
+                    localStorage.getItem('demirkiran-active-speaker-label')
+                );
+                if (!hasSavedSpeaker) return;
+
+                const devices = await navigator.mediaDevices.enumerateDevices();
+                const speakers = devices
+                    .filter(d => d.kind === 'audiooutput')
+                    .map(d => ({ deviceId: d.deviceId, label: d.label || '' }));
+
+                const resolved = resolvePreferredDeviceId(speakers, 'speaker');
+                if (resolved) {
+                    setActiveSpeakerId(resolved);
+                    setSoundOutputDevice(resolved);
+                }
+            } catch (e) {
+                console.warn('Kayıtlı hoparlör çözülemedi:', e);
+            }
+        };
+
+        resolveAudioOutput();
+        navigator.mediaDevices?.addEventListener('devicechange', resolveAudioOutput);
+        return () => {
+            navigator.mediaDevices?.removeEventListener('devicechange', resolveAudioOutput);
+        };
+    }, []);
     // Kamera durumu (local state - useMediaDevices'tan bağımsız)
     const [cameraOn, setCameraOn] = useState(false);
 
@@ -154,7 +226,7 @@ function App() {
     const chatEndRef = useRef<HTMLDivElement>(null);
 
     // Custom Hooks
-    const { isConnected, clientId, request, emit, onChatMessage, peers, fetchPeers, socket, sendStatusUpdate } = useSocket();
+    const { isConnected, clientId, request, emit, onChatMessage, peers, fetchPeers, registrationLostTick, socket, sendStatusUpdate } = useSocket();
     const {
         localStream,
         audioEnabled,
@@ -168,6 +240,8 @@ function App() {
     const {
         consumers,
         producers,
+        sendTransportState,
+        recvTransportState,
         loadDevice,
         createTransports,
         produceVideo,
@@ -218,6 +292,9 @@ function App() {
                     const clonedStream = localStream.clone();
                     setVadStream(clonedStream);
                     console.log('🎤 VAD Stream oluşturuldu (Cloned)');
+                    return () => {
+                        clonedStream.getTracks().forEach(t => t.stop());
+                    };
                 }
             } catch (e) {
                 console.error('VAD Stream kopyalanamadı:', e);
@@ -294,7 +371,7 @@ function App() {
         setIsElectron(typeof window !== 'undefined' && 'electronAPI' in window);
     }, []);
 
-    // Local video'yu video elementine bağla
+    // Local video'yu video elementine bağla ve Mediasoup track senkronizasyonu
     useEffect(() => {
         if (localVideoRef.current && localStream) {
             localVideoRef.current.srcObject = localStream;
@@ -305,13 +382,18 @@ function App() {
             const audioTrack = localStream.getAudioTracks()[0];
             const videoTrack = localStream.getVideoTracks()[0];
 
-            // Mevcut producer'ları bul
-            const audioProducer = producers.find(p => p.kind === 'audio');
-            const videoProducer = producers.find(p => p.kind === 'video');
+            // Sadece mikrofon ve kamera producer'larını bul (ekran paylaşımı hariç)
+            const audioProducer = producers.find(p => p.kind === 'audio' && !p.producer.appData?.isScreen);
+            const videoProducer = producers.find(p => p.kind === 'video' && !p.producer.appData?.isScreen);
 
-            if (audioTrack && audioProducer && audioProducer.producer.track !== audioTrack) {
-                console.log('🎤 Yeni ses track\'i algılandı, producer güncelleniyor...');
-                replaceTrack(audioProducer.id, audioTrack).catch(console.error);
+            if (audioTrack) {
+                if (audioProducer && audioProducer.producer.track !== audioTrack) {
+                    console.log('🎤 Yeni ses track\'i algılandı, producer güncelleniyor...');
+                    replaceTrack(audioProducer.id, audioTrack).catch(console.error);
+                } else if (!audioProducer) {
+                    console.log('🎤 Audio producer eksikti, yeniden oluşturuluyor...');
+                    produceAudio(audioTrack).catch(console.error);
+                }
             }
 
             if (videoTrack && videoProducer && videoProducer.producer.track !== videoTrack) {
@@ -319,7 +401,25 @@ function App() {
                 replaceTrack(videoProducer.id, videoTrack).catch(console.error);
             }
         }
-    }, [localStream, producers, isJoined]);
+    }, [localStream, producers, isJoined, replaceTrack, produceAudio]);
+
+    // Kablosuz mikrofon / track beklenmedik şekilde sonlanırsa otomatik kurtar
+    useEffect(() => {
+        if (!localStream || !isJoined) return;
+        const audioTrack = localStream.getAudioTracks()[0];
+        if (!audioTrack) return;
+
+        const handleTrackEnded = () => {
+            console.warn('⚠️ Mikrofon track\'i beklenmedik şekilde sonlandı, yeniden başlatılıyor...');
+            const preferredMic = localStorage.getItem('demirkiran-active-mic') || '';
+            changeAudioInput(preferredMic).catch(console.error);
+        };
+
+        audioTrack.addEventListener('ended', handleTrackEnded);
+        return () => {
+            audioTrack.removeEventListener('ended', handleTrackEnded);
+        };
+    }, [localStream, isJoined, changeAudioInput]);
 
     // Screen video'yu video elementine bağla
     useEffect(() => {
@@ -434,16 +534,18 @@ function App() {
     useEffect(() => {
         if (!socket || !isJoined) return;
 
-        const handlePeerJoined = (data: { peerId: string; username: string }) => {
-            if (data.peerId !== clientId) {
+        const handlePeerJoined = (data: { peerId: string; username: string; roomId?: string }) => {
+            if (data.peerId !== clientId && (!data.roomId || data.roomId === selectedRoom)) {
                 console.log('🔔 Bir kullanıcı katıldı, ses çalınıyor...');
                 playJoinSound();
             }
         };
 
-        const handlePeerLeft = (data: { peerId: string }) => {
-            console.log('👋 Bir kullanıcı ayrıldı, ses çalınıyor:', data.peerId);
-            playLeaveSound();
+        const handlePeerLeft = (data: { peerId: string; roomId?: string }) => {
+            if (!data.roomId || data.roomId === selectedRoom) {
+                console.log('👋 Bir kullanıcı ayrıldı, ses çalınıyor:', data.peerId);
+                playLeaveSound();
+            }
         };
 
         const handleNewProducer = async (data: { producerId: string; peerId: string; kind: string; appData?: { isScreen?: boolean } }) => {
@@ -533,10 +635,12 @@ function App() {
 
             console.log('📨 Yeni mesaj:', msg); // Debug log for file payload
             setChatMessages((prev) => [...prev, msg]);
-            playUnmuteSound();
+            if (!isDeafened) {
+                playChatSound(msg.senderId === clientId);
+            }
         });
         return cleanup;
-    }, [onChatMessage, isJoined]);
+    }, [onChatMessage, isJoined, clientId, isDeafened]);
 
     // Mesajlar değiştiğinde otomatik en alta kaydır
     useEffect(() => {
@@ -615,6 +719,14 @@ function App() {
     /**
      * Odaya Katıl
      */
+    const wasJoinedOnDisconnectRef = useRef(false);
+    const rejoiningRef = useRef(false);
+    const isJoinedRef = useRef(isJoined);
+    const selectedRoomRef = useRef(selectedRoom);
+    useEffect(() => { isJoinedRef.current = isJoined; }, [isJoined]);
+    useEffect(() => { selectedRoomRef.current = selectedRoom; }, [selectedRoom]);
+    const [isReconnecting, setIsReconnecting] = useState(false);
+
     const handleJoinRoom = async (overrideRoomId?: string, overridePassword?: string) => {
         const roomIdToJoin = overrideRoomId || selectedRoom;
         const passwordToUse = overridePassword !== undefined ? overridePassword : roomPassword;
@@ -624,7 +736,7 @@ function App() {
             return;
         }
 
-        if (!isConnected) {
+        if (!socket?.connected && !isConnected) {
             setLoginError('Sunucuya bağlı değil! Backend çalışıyor mu?');
             return;
         }
@@ -654,9 +766,28 @@ function App() {
             const transportsCreated = await createTransports();
             if (!transportsCreated) throw new Error('Transport oluşturulamadı');
 
-            // Adım 3: Sadece mikrofonu başlat (kamera kapalı kalacak)
+            // Adım 3: Sadece mikrofonu başlat (kayıtlı cihaz tercihiyle)
             console.log('🎤 Adım 3: Mikrofon başlatılıyor...');
-            const stream = await startMedia({ video: false, audio: true });
+            let preferredMic = localStorage.getItem('demirkiran-active-mic') || '';
+            try {
+                const devs = await navigator.mediaDevices.enumerateDevices();
+                const mics = devs.filter(d => d.kind === 'audioinput').map(d => ({ deviceId: d.deviceId, label: d.label || '' }));
+                if (localStorage.getItem('demirkiran-active-mic') || localStorage.getItem('demirkiran-active-mic-label')) {
+                    preferredMic = resolvePreferredDeviceId(mics, 'mic');
+                }
+            } catch { }
+
+            const stream = await startMedia({
+                video: false,
+                audio: {
+                    ...(preferredMic ? { deviceId: { ideal: preferredMic } } : {}),
+                    echoCancellation: true,
+                    noiseSuppression: true,
+                    autoGainControl: true,
+                    sampleRate: 48000,
+                    channelCount: 2,
+                },
+            });
             if (!stream) throw new Error('Mikrofon başlatılamadı');
 
             // Adım 4: Audio produce et
@@ -670,6 +801,7 @@ function App() {
             await consumeAll();
 
             setJoiningStatus('joined');
+            setIsReconnecting(false);
             lastPasswordRef.current = passwordToUse; // Şifreyi sakla (oda geçişi için)
             console.log('✅ Odaya başarıyla katıldın!');
 
@@ -689,21 +821,121 @@ function App() {
 
         } catch (error) {
             console.error('❌ Odaya katılma hatası:', error);
+            setIsReconnecting(false);
             setJoiningStatus('idle'); // Tekrar denemeye izin ver
             setLoginError(error instanceof Error ? error.message : 'Bağlantı hatası oluştu');
         }
     };
 
+    const handleJoinRoomRef = useRef(handleJoinRoom);
+    useEffect(() => { handleJoinRoomRef.current = handleJoinRoom; });
+
+    const triggerMediaRecovery = useCallback(() => {
+        if (rejoiningRef.current || !lastPasswordRef.current) return;
+        rejoiningRef.current = true;
+        console.warn('⚠️ Medya / oda bağlantısı koptu, düşme uyarısı çalınıyor ve yenileniyor...');
+        playDisconnectSound();
+        setIsReconnecting(true);
+        closeAll();
+        stopMedia();
+        handleJoinRoomRef.current(selectedRoomRef.current, lastPasswordRef.current)
+            .then(() => {
+                playReconnectSound();
+            })
+            .finally(() => {
+                rejoiningRef.current = false;
+            });
+    }, [closeAll, stopMedia]);
+
+    // Doğrudan socket disconnect/connect dinleyicisi (kısa internet kesintilerini bile anında yakalar)
+    useEffect(() => {
+        if (!socket) return;
+
+        const onSocketDisconnect = () => {
+            if (isJoinedRef.current && !wasJoinedOnDisconnectRef.current) {
+                console.warn('🔌 Sunucu bağlantısı koptu!');
+                playDisconnectSound();
+                wasJoinedOnDisconnectRef.current = true;
+                setIsReconnecting(true);
+                closeAll();
+                stopMedia();
+                stopScreenShare();
+                setCameraOn(false);
+                cameraProducerIdRef.current = null;
+            }
+        };
+
+        const onSocketConnect = () => {
+            if (wasJoinedOnDisconnectRef.current && !rejoiningRef.current) {
+                rejoiningRef.current = true;
+                wasJoinedOnDisconnectRef.current = false;
+                setTimeout(() => {
+                    if (lastPasswordRef.current) {
+                        console.log('🔄 Bağlantı geri geldi, odaya otomatik yeniden katılınıyor...');
+                        handleJoinRoomRef.current(selectedRoomRef.current, lastPasswordRef.current)
+                            .then(() => {
+                                playReconnectSound();
+                            })
+                            .finally(() => {
+                                rejoiningRef.current = false;
+                            });
+                    } else {
+                        rejoiningRef.current = false;
+                        setIsReconnecting(false);
+                        setJoiningStatus('idle');
+                    }
+                }, 250);
+            }
+        };
+
+        socket.on('disconnect', onSocketDisconnect);
+        socket.on('connect', onSocketConnect);
+        return () => {
+            socket.off('disconnect', onSocketDisconnect);
+            socket.off('connect', onSocketConnect);
+        };
+    }, [socket, closeAll, stopMedia, stopScreenShare]);
+
+    // WebRTC Send/Recv transport kopmalarını yakala (failed hemen, disconnected 4.5 sn sonra kurtarır)
+    useEffect(() => {
+        if (!isJoined || !isConnected) return;
+
+        if (sendTransportState === 'failed' || recvTransportState === 'failed') {
+            triggerMediaRecovery();
+            return;
+        }
+
+        if (sendTransportState === 'disconnected' || recvTransportState === 'disconnected') {
+            const timer = setTimeout(() => {
+                triggerMediaRecovery();
+            }, 4500);
+            return () => clearTimeout(timer);
+        }
+    }, [sendTransportState, recvTransportState, isJoined, isConnected, triggerMediaRecovery]);
+
+    // Sunucu tarafında oda kaydı kaybolduysa (odada tek başına kalma durumu) uyar ve otomatik yenile
+    useEffect(() => {
+        if (registrationLostTick > 0 && isJoined && isConnected && !rejoiningRef.current) {
+            console.warn('⚠️ Sunucu oda kaydı kayboldu, yeniden bağlanılıyor...');
+            triggerMediaRecovery();
+        }
+    }, [registrationLostTick, isJoined, isConnected, triggerMediaRecovery]);
+
     /**
      * Odadan Ayrıl
      */
     const handleLeaveRoom = () => {
+        wasJoinedOnDisconnectRef.current = false;
+        setIsReconnecting(false);
+        emit('leaveRoom');
+        playLeaveSound();
         closeAll();
         stopMedia();
         stopScreenShare();
         setCameraOn(false);
         cameraProducerIdRef.current = null;
         setJoiningStatus('idle');
+        setTimeout(() => fetchPeers(), 200);
         console.log('👋 Odadan ayrıldın');
     };
 
@@ -716,8 +948,10 @@ function App() {
         if (!cameraOn) {
             // KAMERAYI AÇ
             try {
+                const preferredCam = localStorage.getItem('demirkiran-active-camera') || '';
                 const stream = await navigator.mediaDevices.getUserMedia({
                     video: {
+                        ...(preferredCam ? { deviceId: { ideal: preferredCam } } : {}),
                         width: { ideal: 1280 },
                         height: { ideal: 720 },
                         frameRate: { ideal: 30 },
@@ -871,6 +1105,25 @@ function App() {
         }
     }, [peers]);
 
+    const roomPeersInCurrent = peers.filter(p => (!p.roomId && selectedRoom === 'main') || p.roomId === selectedRoom);
+    const currentRoomCount = roomPeersInCurrent.length + (isJoined ? 1 : 0);
+    const totalTiles = roomPeersInCurrent.length + 1;
+    const tileGridClass = totalTiles === 1 ? 'tiles-1' : totalTiles === 2 ? 'tiles-2' : 'tiles-many';
+    const currentRoomLabel = selectedRoom === 'main' ? 'Ana Oda' : selectedRoom === 'side' ? 'Yan Oda' : 'Geliştirme Odası';
+    const CurrentRoomIcon = selectedRoom === 'main' ? HomeIcon : selectedRoom === 'side' ? DoorIcon : WrenchIcon;
+
+    const getRoomCount = (roomId: 'main' | 'side' | 'dev') => {
+        const count = peers.filter(p => roomId === 'main' ? (!p.roomId || p.roomId === 'main') : p.roomId === roomId).length;
+        return count + (isJoined && selectedRoom === roomId ? 1 : 0);
+    };
+
+    const formatMsgTime = (ts?: string) => {
+        if (!ts) return '';
+        const d = new Date(ts);
+        if (Number.isNaN(d.getTime())) return '';
+        return d.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+    };
+
     return (
         <div className="app-container">
             <TitleBar />
@@ -886,259 +1139,289 @@ function App() {
                     />
                 )}
 
-
-
-
-
                 {/* Sol Sidebar */}
                 <div className="app-content-wrapper">
                     <aside className="sidebar">
                         <div className="logo">
                             <img src={logo} alt="Logo" className="logo-img" />
-                            <span className="logo-text">DemirkıranCAFE</span>
+                            <span className="logo-text">Demirkıran<span>CAFE</span></span>
                         </div>
 
-                        <div className="room-info">
-                            <div className="room-name">
-                                {selectedRoom === 'main' ? 'Ana Oda' : selectedRoom === 'side' ? 'Yan Oda' : 'Geliştirme Odası'}
+                        <div className="sidebar-section">
+                            <div className="sidebar-section-label">ODALAR</div>
+                            <div className="room-selector">
+                                {[
+                                    { id: 'main' as const, label: 'Ana Oda', Icon: HomeIcon },
+                                    { id: 'side' as const, label: 'Yan Oda', Icon: DoorIcon },
+                                    { id: 'dev' as const, label: 'Geliştirme Odası', Icon: WrenchIcon },
+                                ].map(({ id, label, Icon }) => {
+                                    const count = getRoomCount(id);
+                                    return (
+                                        <button
+                                            key={id}
+                                            className={`room-btn nav-item ${selectedRoom === id ? 'active' : ''}`}
+                                            onClick={() => handleSwitchRoom(id)}
+                                        >
+                                            <span className="nav-icon-box">
+                                                <Icon size={16} />
+                                            </span>
+                                            <span className="nav-label">{label}</span>
+                                            {count > 0 && <span className="nav-count-pill">{count}</span>}
+                                        </button>
+                                    );
+                                })}
                             </div>
-                            <div className="room-status">
-                                {isConnected ? (
-                                    <span className="status-connected">● Sunucuya Bağlı</span>
-                                ) : (
-                                    <span className="status-disconnected">○ Bağlantı Yok</span>
-                                )}
-                            </div>
-                            {clientId && (
-                                <div className="client-id">ID: {clientId.slice(0, 8)}...</div>
-                            )}
+                        </div>
 
-                            <div className="room-selector" style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                                <button
-                                    className={`room-btn ${selectedRoom === 'main' ? 'active' : ''}`}
-                                    onClick={() => handleSwitchRoom('main')}
-                                    style={{ padding: '5px', fontSize: '0.8rem', cursor: 'pointer', background: selectedRoom === 'main' ? '#2563eb' : '#333', color: 'white', border: 'none', borderRadius: '4px' }}
-                                >
-                                    🏠 Ana Oda
-                                </button>
-                                <button
-                                    className={`room-btn ${selectedRoom === 'side' ? 'active' : ''}`}
-                                    onClick={() => handleSwitchRoom('side')}
-                                    style={{ padding: '5px', fontSize: '0.8rem', cursor: 'pointer', background: selectedRoom === 'side' ? '#2563eb' : '#333', color: 'white', border: 'none', borderRadius: '4px' }}
-                                >
-                                    🚪 Yan Oda
-                                </button>
-                                <button
-                                    className={`room-btn ${selectedRoom === 'dev' ? 'active' : ''}`}
-                                    onClick={() => handleSwitchRoom('dev')}
-                                    style={{ padding: '5px', fontSize: '0.8rem', cursor: 'pointer', background: selectedRoom === 'dev' ? '#2563eb' : '#333', color: 'white', border: 'none', borderRadius: '4px' }}
-                                >
-                                    🛠️ Geliştirme Odası
-                                </button>
-                                <button
-                                    className="room-btn"
-                                    onClick={() => window.electronAPI ? window.electronAPI.openExternal('https://seyir.cagridemirkiran.com') : window.open('https://seyir.cagridemirkiran.com', '_blank')}
-                                    style={{ padding: '5px', fontSize: '0.8rem', cursor: 'pointer', background: '#1a5c2a', color: 'white', border: 'none', borderRadius: '4px' }}
-                                >
-                                    🎬 Seyir
-                                </button>
-                                {/* Müzik Botu (Sidebar buton + sürüklenebilir panel) */}
-                                {isJoined && (
+                        <div className="sidebar-section">
+                            <div className="sidebar-section-label">MEDYA &amp; ARAÇLAR</div>
+                            <div className="room-selector">
+                                {isJoined ? (
                                     <MusicPlayer
                                         socket={socket}
                                         request={request}
                                         isDeafened={isDeafened}
+                                        speakerId={activeSpeakerId}
                                     />
+                                ) : (
+                                    <button
+                                        type="button"
+                                        className="nav-item music-nav-btn disabled"
+                                        disabled
+                                        title="Müzik botunu kullanmak için önce bir odaya katılın"
+                                    >
+                                        <span className="nav-icon-box">
+                                            <MusicIcon size={16} />
+                                        </span>
+                                        <span className="music-nav-text">
+                                            <span className="music-nav-label">Müzik Botu</span>
+                                            <span className="music-nav-sub">Odaya katılınca aktif</span>
+                                        </span>
+                                    </button>
                                 )}
+
+                                <button
+                                    className="room-btn nav-item nav-item-seyir"
+                                    onClick={() => window.electronAPI ? window.electronAPI.openExternal('https://seyir.cagridemirkiran.com') : window.open('https://seyir.cagridemirkiran.com', '_blank')}
+                                >
+                                    <span className="nav-icon-box">
+                                        <FilmIcon size={16} />
+                                    </span>
+                                    <span className="nav-label">Seyir</span>
+                                    <ExternalLinkIcon size={13} className="nav-ext-icon" />
+                                </button>
                             </div>
                         </div>
 
                         <div className="users-section">
-                            <h3>Kullanıcılar</h3>
-                            <div className="room-group">
-                                <h4 style={{ fontSize: '0.8rem', color: '#888', marginBottom: '5px', textTransform: 'uppercase' }}>🏠 Ana Oda</h4>
-                                {isJoined && selectedRoom === 'main' && (
-                                    <div className={`user-item user-self ${isSpeaking ? 'user-speaking-active' : ''}`}>
-                                        <Avatar name={username} size="sm" isSpeaking={isSpeaking} />
-                                        <span className="user-name">{username} (Sen)</span>
-                                        <div className="user-status-icons">
-                                            <button
-                                                className={`status-btn ${!audioEnabled ? 'muted' : ''}`}
-                                                onClick={handleToggleMic}
-                                                title={audioEnabled ? 'Mikrofonu Kapat (M)' : 'Mikrofonu Aç (M)'}
-                                            >
-                                                {audioEnabled ? <MicIcon /> : <MicOffIcon />}
-                                            </button>
-                                            <button
-                                                className={`status-btn ${isDeafened ? 'muted' : ''}`}
-                                                onClick={handleToggleDeafen}
-                                                title={isDeafened ? 'Sesi Aç (D)' : 'Sesi Kapat (D)'}
-                                            >
-                                                {isDeafened ? <HeadphonesOffIcon /> : <HeadphonessIcon />}
-                                            </button>
-                                            {isSharing && (
-                                                <span className="status-icon" title="Ekran Paylaşıyor">
-                                                    🖥️
-                                                </span>
-                                            )}
-                                        </div>
-                                    </div>
-                                )}
-                                {peers.filter(p => !p.roomId || p.roomId === 'main').map((peer) => (
-                                    <SidebarPeer
-                                        key={peer.id}
-                                        peer={peer}
-                                        consumers={consumers}
-                                        volume={userVolumes[peer.id] ?? 100}
-                                        onVolumeChange={handleVolumeChange}
-                                    />
-                                ))}
-                            </div>
+                            <h3>KATILIMCILAR</h3>
+                            {[
+                                { id: 'main' as const, label: 'Ana Oda', Icon: HomeIcon },
+                                { id: 'side' as const, label: 'Yan Oda', Icon: DoorIcon },
+                                { id: 'dev' as const, label: 'Geliştirme Odası', Icon: WrenchIcon },
+                            ].map(({ id, label, Icon }) => {
+                                const roomPeers = peers.filter(p => id === 'main' ? (!p.roomId || p.roomId === 'main') : p.roomId === id);
+                                const memberCount = roomPeers.length + (isJoined && selectedRoom === id ? 1 : 0);
 
-                            <div className="room-group" style={{ marginTop: '15px' }}>
-                                <h4 style={{ fontSize: '0.8rem', color: '#888', marginBottom: '5px', textTransform: 'uppercase' }}>🚪 Yan Oda</h4>
-                                {isJoined && selectedRoom === 'side' && (
-                                    <div className={`user-item user-self ${isSpeaking ? 'user-speaking-active' : ''}`}>
-                                        <Avatar name={username} size="sm" isSpeaking={isSpeaking} />
-                                        <span className="user-name">{username} (Sen)</span>
-                                        <div className="user-status-icons">
-                                            <button
-                                                className={`status-btn ${!audioEnabled ? 'muted' : ''}`}
-                                                onClick={handleToggleMic}
-                                                title={audioEnabled ? 'Mikrofonu Kapat (M)' : 'Mikrofonu Aç (M)'}
-                                            >
-                                                {audioEnabled ? <MicIcon /> : <MicOffIcon />}
-                                            </button>
-                                            <button
-                                                className={`status-btn ${isDeafened ? 'muted' : ''}`}
-                                                onClick={handleToggleDeafen}
-                                                title={isDeafened ? 'Sesi Aç (D)' : 'Sesi Kapat (D)'}
-                                            >
-                                                {isDeafened ? <HeadphonesOffIcon /> : <HeadphonessIcon />}
-                                            </button>
-                                            {isSharing && (
-                                                <span className="status-icon" title="Ekran Paylaşıyor">
-                                                    🖥️
+                                return (
+                                    <div className={`room-group ${memberCount === 0 ? 'empty' : ''}`} key={id}>
+                                        <h4 className="room-group-header">
+                                            <span className="room-group-title">
+                                                <Icon size={13} />
+                                                <span>{label}</span>
+                                            </span>
+                                            {memberCount > 0 && <span className="room-group-count">{memberCount}</span>}
+                                        </h4>
+                                        {isJoined && selectedRoom === id && (
+                                            <div className={`user-item user-self ${isSpeaking ? 'user-speaking-active' : ''}`}>
+                                                <Avatar name={username} size="sm" isSpeaking={isSpeaking} />
+                                                <span className="user-name">
+                                                    {username}
+                                                    <span className="self-badge">Sen</span>
                                                 </span>
-                                            )}
-                                        </div>
+                                                <div className="user-status-icons">
+                                                    <button
+                                                        className={`status-btn ${!audioEnabled ? 'muted' : ''}`}
+                                                        onClick={handleToggleMic}
+                                                        title={audioEnabled ? 'Mikrofonu Kapat (M)' : 'Mikrofonu Aç (M)'}
+                                                    >
+                                                        {audioEnabled ? <MicIcon size={14} /> : <MicOffIcon size={14} />}
+                                                    </button>
+                                                    <button
+                                                        className={`status-btn ${isDeafened ? 'muted' : ''}`}
+                                                        onClick={handleToggleDeafen}
+                                                        title={isDeafened ? 'Sesi Aç (D)' : 'Sesi Kapat (D)'}
+                                                    >
+                                                        {isDeafened ? <HeadphonesOffIcon size={14} /> : <HeadphonessIcon size={14} />}
+                                                    </button>
+                                                    {isSharing && (
+                                                        <span className="status-icon user-sharing" title="Ekran Paylaşıyor">
+                                                            <MonitorIcon size={14} />
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        )}
+                                        {roomPeers.map((peer) => (
+                                            <SidebarPeer
+                                                key={peer.id}
+                                                peer={peer}
+                                                consumers={consumers}
+                                                volume={userVolumes[peer.id] ?? 100}
+                                                onVolumeChange={handleVolumeChange}
+                                            />
+                                        ))}
                                     </div>
-                                )}
-                                {peers.filter(p => p.roomId === 'side').map((peer) => (
-                                    <SidebarPeer
-                                        key={peer.id}
-                                        peer={peer}
-                                        consumers={consumers}
-                                        volume={userVolumes[peer.id] ?? 100}
-                                        onVolumeChange={handleVolumeChange}
-                                    />
-                                ))}
-                            </div>
-
-                            <div className="room-group" style={{ marginTop: '15px' }}>
-                                <h4 style={{ fontSize: '0.8rem', color: '#888', marginBottom: '5px', textTransform: 'uppercase' }}>🛠️ Geliştirme Odası</h4>
-                                {isJoined && selectedRoom === 'dev' && (
-                                    <div className={`user-item user-self ${isSpeaking ? 'user-speaking-active' : ''}`}>
-                                        <Avatar name={username} size="sm" isSpeaking={isSpeaking} />
-                                        <span className="user-name">{username} (Sen)</span>
-                                        <div className="user-status-icons">
-                                            <button
-                                                className={`status-btn ${!audioEnabled ? 'muted' : ''}`}
-                                                onClick={handleToggleMic}
-                                                title={audioEnabled ? 'Mikrofonu Kapat (M)' : 'Mikrofonu Aç (M)'}
-                                            >
-                                                {audioEnabled ? <MicIcon /> : <MicOffIcon />}
-                                            </button>
-                                            <button
-                                                className={`status-btn ${isDeafened ? 'muted' : ''}`}
-                                                onClick={handleToggleDeafen}
-                                                title={isDeafened ? 'Sesi Aç (D)' : 'Sesi Kapat (D)'}
-                                            >
-                                                {isDeafened ? <HeadphonesOffIcon /> : <HeadphonessIcon />}
-                                            </button>
-                                            {isSharing && (
-                                                <span className="status-icon" title="Ekran Paylaşıyor">
-                                                    🖥️
-                                                </span>
-                                            )}
-                                        </div>
-                                    </div>
-                                )}
-                                {peers.filter(p => p.roomId === 'dev').map((peer) => (
-                                    <SidebarPeer
-                                        key={peer.id}
-                                        peer={peer}
-                                        consumers={consumers}
-                                        volume={userVolumes[peer.id] ?? 100}
-                                        onVolumeChange={handleVolumeChange}
-                                    />
-                                ))}
-                            </div>
-
+                                );
+                            })}
                         </div>
 
                         <div className="sidebar-footer">
                             <PingMeter ping={ping} status={pingStatus} />
                             <button className="settings-btn" onClick={() => setShowSettings(true)} title="Ayarlar">
-                                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
-                                    <path d="M19.14 12.94c.04-.31.06-.63.06-.94 0-.31-.02-.63-.06-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z" />
-                                </svg>
+                                <SettingsIcon size={15} />
+                                <span>Ayarlar</span>
                             </button>
                         </div>
                     </aside>
 
                     {/* Ana İçerik */}
                     <main className="main-content">
+                        <header className="top-bar">
+                            <div className="top-bar-left">
+                                <span className="top-bar-room-icon">
+                                    <CurrentRoomIcon size={16} />
+                                </span>
+                                <h2 className="top-bar-title">{currentRoomLabel}</h2>
+                                {isJoined && (
+                                    <span className="top-bar-meta">{currentRoomCount} katılımcı</span>
+                                )}
+                                <span
+                                    className={`status-pill ${isConnected ? 'connected' : 'disconnected'}`}
+                                    title={clientId ? `ID: ${clientId}` : undefined}
+                                >
+                                    <span className="status-dot" />
+                                    <span>{isConnected ? 'Bağlı' : 'Bağlantı Yok'}</span>
+                                </span>
+                            </div>
+
+                            {isJoined && (
+                                <div className="top-bar-right">
+                                    <div className="top-bar-audio-pill">
+                                        <button
+                                            className={`top-bar-icon-btn ${!audioEnabled ? 'muted' : ''}`}
+                                            onClick={handleToggleMic}
+                                            title={audioEnabled ? 'Mikrofonu Kapat (M)' : 'Mikrofonu Aç (M)'}
+                                        >
+                                            {audioEnabled ? <MicIcon size={16} /> : <MicOffIcon size={16} />}
+                                        </button>
+                                        <button
+                                            className={`top-bar-icon-btn ${isDeafened ? 'muted' : ''}`}
+                                            onClick={handleToggleDeafen}
+                                            title={isDeafened ? 'Sesi Aç (D)' : 'Sesi Kapat (D)'}
+                                        >
+                                            {isDeafened ? <HeadphonesOffIcon size={16} /> : <HeadphonessIcon size={16} />}
+                                        </button>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        className="profile-chip"
+                                        onClick={() => setShowSettings(true)}
+                                        title="Ayarları Aç"
+                                    >
+                                        <Avatar name={username} size="sm" isSpeaking={isSpeaking} />
+                                        <span className="profile-name">{username}</span>
+                                    </button>
+                                </div>
+                            )}
+                        </header>
+
+                        {(isReconnecting || (!isConnected && isJoined)) && (
+                            <div className="reconnect-banner" role="status">
+                                <span className="reconnect-dot" />
+                                <span>Sunucu bağlantısı koptu — yeniden bağlanılıyor...</span>
+                            </div>
+                        )}
+
                         {!isJoined ? (
                             joiningStatus === 'connecting' ? (
                                 <div className="connect-screen">
-                                    <div className="connect-card" style={{ textAlign: 'center' }}>
-                                        <div style={{ fontSize: '2rem', marginBottom: '15px', animation: 'spin 1s linear infinite' }}>⚡</div>
-                                        <h2 style={{ margin: 0 }}>Odaya bağlanılıyor...</h2>
-                                        <p style={{ color: '#888', marginTop: '8px' }}>{selectedRoom === 'main' ? 'Ana Oda' : selectedRoom === 'side' ? 'Yan Oda' : 'Geliştirme Odası'}</p>
+                                    <div className="connect-card connect-card-loading">
+                                        <div className="connect-spinner">⚡</div>
+                                        <h2>Odaya bağlanılıyor...</h2>
+                                        <p className="connect-subtitle">{currentRoomLabel}</p>
                                     </div>
                                 </div>
                             ) : (
                                 <div className="connect-screen">
                                     <div className="connect-card">
-                                        <h1>{selectedRoom === 'main' ? 'Ana Oda' : selectedRoom === 'side' ? 'Yan Oda' : 'Geliştirme Odası'}'na Hoş Geldin!</h1>
+                                        <div className="connect-room-tabs">
+                                            {[
+                                                { id: 'main' as const, label: 'Ana Oda' },
+                                                { id: 'side' as const, label: 'Yan Oda' },
+                                                { id: 'dev' as const, label: 'Geliştirme' },
+                                            ].map(({ id, label }) => (
+                                                <button
+                                                    key={id}
+                                                    type="button"
+                                                    className={`connect-room-tab ${selectedRoom === id ? 'active' : ''}`}
+                                                    onClick={() => handleSwitchRoom(id)}
+                                                >
+                                                    {label}
+                                                </button>
+                                            ))}
+                                        </div>
+
+                                        <img src={logo} alt="DemirkıranCAFE" className="connect-logo" />
+                                        <h1>{currentRoomLabel}&apos;na Hoş Geldin!</h1>
                                         <p>Odaya katılmak için bilgilerini gir</p>
 
-                                        <input
-                                            type="text"
-                                            placeholder="Kullanıcı Adı"
-                                            value={username}
-                                            onChange={(e) => setUsername(e.target.value)}
-                                            className="username-input"
-                                        />
+                                        <div className="input-group">
+                                            <span className="input-icon">
+                                                <UserIcon size={16} />
+                                            </span>
+                                            <input
+                                                type="text"
+                                                placeholder="Kullanıcı Adı"
+                                                value={username}
+                                                onChange={(e) => setUsername(e.target.value)}
+                                                className="username-input"
+                                            />
+                                        </div>
 
-                                        <input
-                                            type="password"
-                                            placeholder="Oda Şifresi"
-                                            value={roomPassword}
-                                            onChange={(e) => {
-                                                setRoomPassword(e.target.value);
-                                                if (loginError) setLoginError(null);
-                                            }}
-                                            onKeyDown={(e) => e.key === 'Enter' && handleJoinRoom()}
-                                            className={`username-input password-input ${loginError ? 'input-error' : ''}`}
-                                        />
+                                        <div className={`input-group ${loginError ? 'has-error' : ''}`}>
+                                            <span className="input-icon">
+                                                <LockIcon size={16} />
+                                            </span>
+                                            <input
+                                                type="password"
+                                                placeholder="Oda Şifresi"
+                                                value={roomPassword}
+                                                onChange={(e) => {
+                                                    setRoomPassword(e.target.value);
+                                                    if (loginError) setLoginError(null);
+                                                }}
+                                                onKeyDown={(e) => e.key === 'Enter' && handleJoinRoom()}
+                                                className={`username-input password-input ${loginError ? 'input-error' : ''}`}
+                                            />
+                                        </div>
 
                                         {loginError && (
-                                            <div className="error-message" style={{ color: '#ff4444', marginBottom: '10px', fontSize: '0.9rem', textAlign: 'center' }}>
+                                            <div className="error-message">
                                                 {loginError}
                                             </div>
                                         )}
 
                                         <div className="remember-me-container">
-                                            <label className="remember-me-label">
+                                            <label className="remember-me-label toggle-switch">
                                                 <input
                                                     type="checkbox"
                                                     className="remember-me-checkbox"
                                                     checked={rememberMe}
                                                     onChange={(e) => setRememberMe(e.target.checked)}
                                                 />
-                                                Beni Hatırla
+                                                <span className="toggle-track" />
+                                                <span>Beni Hatırla</span>
                                             </label>
                                         </div>
 
@@ -1152,7 +1435,7 @@ function App() {
 
                                         {!isConnected && (
                                             <p className="warning-text">
-                                                ⚠️ Backend'e bağlanılamıyor. <code>npm run start:dev</code> çalışıyor mu?
+                                                ⚠️ Backend&apos;e bağlanılamıyor. <code>npm run start:dev</code> çalışıyor mu?
                                             </p>
                                         )}
                                     </div>
@@ -1162,16 +1445,16 @@ function App() {
                             <div className="room-view">
                                 {/* Video ve Chat container - yan yana */}
                                 <div className="room-content">
-                                    {/* Sol: Video Grid */}
+                                    {/* Sol: Sahne + Floating Kontrol Dock */}
                                     <div className="video-section">
-                                        <div className={`video-grid ${(isSharing && screenStream) || consumers.find(c => c.appData?.isScreen) || availableScreenShares.length > 0 ? 'presentation-active' : ''}`}>
+                                        <div className={`video-grid ${(isSharing && screenStream) || consumers.find(c => c.appData?.isScreen) || availableScreenShares.length > 0 ? 'presentation-active' : tileGridClass}`}>
                                             {/* Sunum Modu Aktifse */}
                                             {((isSharing && screenStream) || consumers.find(c => c.appData?.isScreen) || availableScreenShares.length > 0) ? (
                                                 <>
                                                     {/* Üst Bar: Katılımcılar */}
                                                     <div className="participants-top-bar">
                                                         {/* Ben */}
-                                                        <div className="video-container self-video">
+                                                        <div className={`video-container self-video ${isSpeaking ? 'speaking' : ''}`}>
                                                             <video
                                                                 ref={localVideoRef}
                                                                 autoPlay
@@ -1185,11 +1468,14 @@ function App() {
                                                                     <div className="placeholder-name">{username}</div>
                                                                 </div>
                                                             )}
-                                                            <div className="video-label">{username} (Sen)</div>
+                                                            <div className="video-label">
+                                                                <span>{username}</span>
+                                                                <span className="label-self-tag">Sen</span>
+                                                            </div>
                                                         </div>
 
                                                         {/* Diğerleri (Sadece Kamera olanlar) */}
-                                                        {peers.filter(p => (!p.roomId && selectedRoom === 'main') || p.roomId === selectedRoom).map((peer) => (
+                                                        {roomPeersInCurrent.map((peer) => (
                                                             <RemoteVideoGridItem
                                                                 key={peer.id}
                                                                 peer={peer}
@@ -1214,55 +1500,29 @@ function App() {
                                                                         playsInline
                                                                         className="video-element"
                                                                     />
-                                                                    <div className="video-overlay-controls" style={{
-                                                                        position: 'absolute',
-                                                                        bottom: '10px',
-                                                                        right: '10px',
-                                                                        zIndex: 10
-                                                                    }}>
+                                                                    <div className="video-overlay-controls">
                                                                         <button
+                                                                            className="btn-ghost"
                                                                             onClick={() => setShowLocalScreenPreview(false)}
-                                                                            style={{
-                                                                                background: 'rgba(0,0,0,0.6)',
-                                                                                color: 'white',
-                                                                                border: '1px solid rgba(255,255,255,0.2)',
-                                                                                padding: '5px 10px',
-                                                                                borderRadius: '4px',
-                                                                                cursor: 'pointer',
-                                                                                fontSize: '0.8rem'
-                                                                            }}
                                                                         >
                                                                             Önizlemeyi Gizle
                                                                         </button>
                                                                     </div>
-                                                                    <div className="video-label">🖥️ Ekran Paylaşımınız</div>
+                                                                    <div className="video-label">
+                                                                        <MonitorIcon size={13} />
+                                                                        <span>Ekran Paylaşımınız</span>
+                                                                    </div>
                                                                 </div>
                                                             ) : (
-                                                                <div className="video-container screen-share-placeholder"
-                                                                    style={{
-                                                                        display: 'flex',
-                                                                        flexDirection: 'column',
-                                                                        alignItems: 'center',
-                                                                        justifyContent: 'center',
-                                                                        background: 'var(--bg-secondary)',
-                                                                        color: 'var(--text-secondary)'
-                                                                    }}
-                                                                >
-                                                                    <div style={{ fontSize: '3rem', marginBottom: '1rem' }}>🖥️</div>
+                                                                <div className="video-container screen-share-placeholder screen-placeholder">
+                                                                    <div className="screen-placeholder-icon">
+                                                                        <MonitorIcon size={36} />
+                                                                    </div>
                                                                     <h3>Ekranını Paylaşıyorsun</h3>
-                                                                    <p style={{ fontSize: '0.9rem', marginBottom: '1rem', opacity: 0.8 }}>
-                                                                        Yankı yapmaması için önizleme kapalı.
-                                                                    </p>
+                                                                    <p>Yankı yapmaması için önizleme kapalı.</p>
                                                                     <button
+                                                                        className="btn-primary"
                                                                         onClick={() => setShowLocalScreenPreview(true)}
-                                                                        style={{
-                                                                            padding: '10px 20px',
-                                                                            background: 'var(--primary-color)',
-                                                                            color: 'white',
-                                                                            border: 'none',
-                                                                            borderRadius: 'var(--radius-sm)',
-                                                                            cursor: 'pointer'
-                                                                        }}
                                                                     >
                                                                         Kendi Yayınımı Gör
                                                                     </button>
@@ -1286,7 +1546,10 @@ function App() {
                                                                             }}
                                                                         >
                                                                             <VideoPlayer stream={screenConsumer.stream} />
-                                                                            <div className="video-label">🖥️ {owner?.username || 'Biri'} Ekran Paylaşıyor</div>
+                                                                            <div className="video-label">
+                                                                                <MonitorIcon size={13} />
+                                                                                <span>{owner?.username || 'Biri'} Ekran Paylaşıyor</span>
+                                                                            </div>
                                                                         </div>
                                                                     );
                                                                 }
@@ -1294,30 +1557,17 @@ function App() {
                                                                 // 2. İzlenmeye hazır (bekleyen) yayın var mı?
                                                                 if (availableScreenShares.length > 0) {
                                                                     return (
-                                                                        <div className="available-streams-container" style={{
-                                                                            display: 'flex',
-                                                                            flexDirection: 'column',
-                                                                            gap: '10px',
-                                                                            justifyContent: 'center',
-                                                                            alignItems: 'center',
-                                                                            height: '100%',
-                                                                            backgroundColor: 'var(--bg-secondary)',
-                                                                            borderRadius: 'var(--radius-lg)'
-                                                                        }}>
+                                                                        <div className="stream-list">
                                                                             {availableScreenShares.map(share => {
                                                                                 const owner = peers.find(p => p.id === share.peerId);
                                                                                 return (
-                                                                                    <div key={share.producerId} className="stream-card" style={{
-                                                                                        padding: '20px',
-                                                                                        backgroundColor: 'var(--bg-primary)',
-                                                                                        borderRadius: 'var(--radius-md)',
-                                                                                        textAlign: 'center',
-                                                                                        border: '1px solid var(--border-color)'
-                                                                                    }}>
-                                                                                        <h3 style={{ margin: '0 0 10px 0', color: 'var(--text-primary)' }}>
-                                                                                            🖥️ {owner?.username || 'Biri'} Ekran Paylaşıyor
-                                                                                        </h3>
+                                                                                    <div key={share.producerId} className="stream-card">
+                                                                                        <div className="stream-card-icon">
+                                                                                            <MonitorIcon size={26} />
+                                                                                        </div>
+                                                                                        <h3>{owner?.username || 'Biri'} Ekran Paylaşıyor</h3>
                                                                                         <button
+                                                                                            className="btn-primary"
                                                                                             onClick={async () => {
                                                                                                 await consumeProducer(share.producerId);
                                                                                                 const audioPid = screenAudioMap[share.peerId];
@@ -1325,16 +1575,6 @@ function App() {
                                                                                                     console.log('🔊 Bekleyen ekran sesi consume ediliyor:', audioPid);
                                                                                                     await consumeProducer(audioPid);
                                                                                                 }
-                                                                                            }}
-                                                                                            style={{
-                                                                                                padding: '10px 20px',
-                                                                                                backgroundColor: 'var(--primary-color)',
-                                                                                                color: 'white',
-                                                                                                border: 'none',
-                                                                                                borderRadius: 'var(--radius-sm)',
-                                                                                                cursor: 'pointer',
-                                                                                                fontSize: '1rem',
-                                                                                                fontWeight: 600
                                                                                             }}
                                                                                         >
                                                                                             Yayını İzle
@@ -1355,7 +1595,7 @@ function App() {
                                                 /* Standart Grid Modu */
                                                 <>
                                                     {/* Kendi video'muz */}
-                                                    <div className="video-container self-video">
+                                                    <div className={`video-container self-video ${isSpeaking ? 'speaking' : ''}`}>
                                                         <video
                                                             ref={localVideoRef}
                                                             autoPlay
@@ -1367,14 +1607,16 @@ function App() {
                                                             <div className="video-placeholder-content">
                                                                 <Avatar name={username} size="xl" isSpeaking={isSpeaking} />
                                                                 <div className="placeholder-name">{username}</div>
-
                                                             </div>
                                                         )}
-                                                        <div className="video-label">{username} (Sen)</div>
+                                                        <div className="video-label">
+                                                            <span>{username}</span>
+                                                            <span className="label-self-tag">Sen</span>
+                                                        </div>
                                                     </div>
 
                                                     {/* Diğer kullanıcıların video'ları */}
-                                                    {peers.filter(p => (!p.roomId && selectedRoom === 'main') || p.roomId === selectedRoom).map((peer) => (
+                                                    {roomPeersInCurrent.map((peer) => (
                                                         <RemoteVideoGridItem
                                                             key={peer.id}
                                                             peer={peer}
@@ -1387,6 +1629,60 @@ function App() {
                                                 </>
                                             )}
                                         </div>
+
+                                        {/* Floating Kontrol Dock */}
+                                        <div className="control-bar">
+                                            <div className="control-buttons">
+                                                <button
+                                                    className={`control-button ${!audioEnabled ? 'muted' : ''}`}
+                                                    onClick={handleToggleMic}
+                                                    title={audioEnabled ? 'Mikrofonu Kapat (M)' : 'Mikrofonu Aç (M)'}
+                                                >
+                                                    {audioEnabled ? <MicIcon size={18} /> : <MicOffIcon size={18} />}
+                                                </button>
+                                                <button
+                                                    className={`control-button ${isDeafened ? 'muted' : ''}`}
+                                                    onClick={handleToggleDeafen}
+                                                    title={isDeafened ? 'Sesi Aç (D)' : 'Sesi Kapat (D)'}
+                                                >
+                                                    {isDeafened ? <HeadphonesOffIcon size={18} /> : <HeadphonessIcon size={18} />}
+                                                </button>
+                                            </div>
+
+                                            <span className="dock-divider" aria-hidden="true" />
+
+                                            <div className="control-buttons">
+                                                <button
+                                                    className={`control-button camera-button ${!cameraOn ? 'muted' : ''}`}
+                                                    onClick={handleCameraToggle}
+                                                    title={cameraOn ? 'Kamerayı Kapat' : 'Kamerayı Aç'}
+                                                >
+                                                    {cameraOn ? <CameraIcon size={18} /> : <CameraOffIcon size={18} />}
+                                                </button>
+                                                <button
+                                                    className={`control-button screen-button ${isSharing ? 'active' : ''}`}
+                                                    onClick={handleScreenShareClick}
+                                                    title={isSharing ? 'Ekran Paylaşımını Durdur' : 'Ekran Paylaş'}
+                                                >
+                                                    <MonitorIcon size={18} />
+                                                </button>
+                                                <QualitySelector
+                                                    currentQuality={currentQuality}
+                                                    onQualityChange={setQuality}
+                                                />
+                                            </div>
+
+                                            <span className="dock-divider" aria-hidden="true" />
+
+                                            <button
+                                                className="control-button leave-button"
+                                                onClick={handleLeaveRoom}
+                                                title="Odadan Ayrıl"
+                                            >
+                                                <PhoneOffIcon size={17} />
+                                                <span>Ayrıl</span>
+                                            </button>
+                                        </div>
                                     </div>
 
                                     {/* Sağ: Chat Panel */}
@@ -1395,36 +1691,35 @@ function App() {
                                         onDragOver={handleDragOver}
                                         onDragLeave={handleDragLeave}
                                         onDrop={handleDrop}
-                                        style={{ position: 'relative' }} // Overlay için
                                     >
                                         {isDragging && (
-                                            <div className="drag-overlay" style={{
-                                                position: 'absolute',
-                                                top: 0,
-                                                left: 0,
-                                                right: 0,
-                                                bottom: 0,
-                                                backgroundColor: 'rgba(0,0,0,0.8)',
-                                                display: 'flex',
-                                                alignItems: 'center',
-                                                justifyContent: 'center',
-                                                zIndex: 1001,
-                                                color: '#fff',
-                                                fontSize: '1.2rem',
-                                                border: '2px dashed var(--accent)',
-                                                borderRadius: 'var(--radius-lg)',
-                                                backdropFilter: 'blur(2px)'
-                                            }}>
+                                            <div className="drag-overlay">
                                                 📂 Dosyayı Buraya Bırak
                                             </div>
                                         )}
                                         <div className="chat-header-integrated">
-                                            <h3>💬 Sohbet</h3>
+                                            <ChatIcon size={16} />
+                                            <h3>Sohbet</h3>
+                                            <button
+                                                type="button"
+                                                className={`chat-mute-btn ${chatVolume === 0 ? 'muted' : ''}`}
+                                                onClick={() => {
+                                                    const next = chatVolume === 0 ? 70 : 0;
+                                                    setChatVolumeState(next);
+                                                    setChatVolume(next);
+                                                }}
+                                                title={chatVolume === 0 ? 'Sohbet Sesini Aç' : 'Sohbet Sesini Kapat'}
+                                            >
+                                                {chatVolume === 0 ? <VolumeMuteIcon size={14} /> : <VolumeIcon size={14} />}
+                                            </button>
+                                            {chatMessages.length > 0 && (
+                                                <span className="chat-count-pill">{chatMessages.length}</span>
+                                            )}
                                         </div>
                                         <div className="chat-messages-integrated">
                                             {chatMessages.length === 0 ? (
                                                 <div className="chat-empty-integrated">
-                                                    <span>💬</span>
+                                                    <ChatIcon size={28} />
                                                     <p>Henüz mesaj yok</p>
                                                 </div>
                                             ) : (
@@ -1435,6 +1730,7 @@ function App() {
                                                     // Check if previous message was from same sender
                                                     const previousMsg = index > 0 ? chatMessages[index - 1] : null;
                                                     const isSameSender = previousMsg?.senderId === msg.senderId;
+                                                    const timeStr = formatMsgTime(msg.timestamp);
 
                                                     return (
                                                         <div
@@ -1442,52 +1738,46 @@ function App() {
                                                             className={`chat-msg ${isOwnMessage ? 'own' : ''} ${isSameSender ? 'same-sender' : ''}`}
                                                         >
                                                             {/* Avatar: Visibility hidden if same sender to keep alignment */}
-                                                            <div className="avatar-wrapper" style={{
-                                                                visibility: isSameSender ? 'hidden' : 'visible',
-                                                                width: '24px', // Match Avatar 'sm' size exactly
-                                                                height: '24px',
-                                                                display: 'flex',
-                                                                alignItems: 'center',
-                                                                justifyContent: 'center',
-                                                                flexShrink: 0
-                                                            }}>
+                                                            <div
+                                                                className="avatar-wrapper"
+                                                                style={{ visibility: isSameSender ? 'hidden' : 'visible' }}
+                                                            >
                                                                 {!isSameSender && <Avatar name={msg.senderName} size="sm" />}
                                                             </div>
 
                                                             <div className="msg-content">
                                                                 {/* Isim: Grubun ilk mesajındaysa HERKES için göster */}
                                                                 {!isSameSender && (
-                                                                    <span className="msg-sender" style={{ color: isOwnMessage ? 'var(--success)' : userColor }}>
-                                                                        {msg.senderName}
-                                                                    </span>
+                                                                    <div className="msg-header-row">
+                                                                        <span className="msg-sender" style={{ color: isOwnMessage ? 'var(--success)' : userColor }}>
+                                                                            {msg.senderName}
+                                                                        </span>
+                                                                        {timeStr && <span className="msg-time">{timeStr}</span>}
+                                                                    </div>
                                                                 )}
-
 
                                                                 <div
                                                                     className="msg-bubble"
                                                                     style={{
-                                                                        // Çerçeveyi kaldırdık (Kullanıcı isteği)
-                                                                        // Sadece hafif bir sol çizgi ekleyebiliriz belki renk belli olsun diye?
-                                                                        // Kullanıcı "çerçeveyi direkt kaldıralım" dedi.
                                                                         borderLeft: !isOwnMessage ? `3px solid ${userColor}` : 'none',
                                                                         borderRight: isOwnMessage ? `3px solid ${userColor}` : 'none'
                                                                     }}
                                                                 >
                                                                     <LinkifiedText text={msg.message} />
                                                                     {msg.file && (
-                                                                        <div className="chat-file-attachment" style={{ marginTop: '5px' }}>
+                                                                        <div className="chat-file-attachment">
                                                                             {msg.file.type.startsWith('image/') ? (
                                                                                 <img
                                                                                     src={msg.file.data}
                                                                                     alt={msg.file.name}
-                                                                                    style={{ maxWidth: '100%', borderRadius: '4px', cursor: 'pointer' }}
+                                                                                    className="chat-file-image"
                                                                                     onClick={() => {
                                                                                         const w = window.open("");
                                                                                         w?.document.write('<img src="' + msg.file?.data + '" style="max-width:100%;"/>');
                                                                                     }}
                                                                                 />
                                                                             ) : (
-                                                                                <a href={msg.file.data} download={msg.file.name} className="file-download-link" style={{ display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--accent)', textDecoration: 'none' }}>
+                                                                                <a href={msg.file.data} download={msg.file.name} className="file-download-link">
                                                                                     <PaperclipIcon size={16} />
                                                                                     {msg.file.name}
                                                                                 </a>
@@ -1502,7 +1792,7 @@ function App() {
                                             )}
                                             <div ref={chatEndRef} />
                                         </div>
-                                        <form className="chat-input-integrated" style={{ position: 'relative' }} onSubmit={(e) => {
+                                        <form className="chat-input-integrated" onSubmit={(e) => {
                                             e.preventDefault();
                                             const input = e.currentTarget.querySelector('input[type="text"]') as HTMLInputElement;
                                             if (input && input.value.trim()) {
@@ -1512,7 +1802,7 @@ function App() {
                                             }
                                         }}>
                                             {showEmojiPicker && (
-                                                <div style={{ position: 'absolute', bottom: '110%', left: '0', width: '100%', zIndex: 1000 }}>
+                                                <div className="emoji-picker-popover">
                                                     <EmojiPicker
                                                         theme={Theme.DARK}
                                                         emojiStyle={EmojiStyle.NATIVE}
@@ -1537,74 +1827,42 @@ function App() {
                                                 </div>
                                             )}
 
-                                            <input
-                                                type="file"
-                                                ref={fileInputRef}
-                                                style={{ display: 'none' }}
-                                                onChange={handleFileSelect}
-                                            />
-                                            <button
-                                                type="button"
-                                                className="emoji-button"
-                                                onClick={() => fileInputRef.current?.click()}
-                                                title="Dosya Gönder"
-                                                style={{ height: '40px', width: '30px', marginRight: '2px' }}
-                                            >
-                                                <PaperclipIcon size={20} />
-                                            </button>
+                                            <div className="chat-composer">
+                                                <input
+                                                    type="file"
+                                                    ref={fileInputRef}
+                                                    style={{ display: 'none' }}
+                                                    onChange={handleFileSelect}
+                                                />
+                                                <button
+                                                    type="button"
+                                                    className="emoji-button chat-action-btn"
+                                                    onClick={() => fileInputRef.current?.click()}
+                                                    title="Dosya Gönder"
+                                                >
+                                                    <PaperclipIcon size={17} />
+                                                </button>
 
-                                            <button
-                                                type="button"
-                                                className="emoji-button"
-                                                onClick={() => setShowEmojiPicker(!showEmojiPicker)}
-                                                style={{ height: '40px', width: '30px', fontSize: '1.2rem', padding: '0', flexShrink: 0, marginRight: '6px' }}
-                                            >
-                                                🐷
-                                            </button>
+                                                <button
+                                                    type="button"
+                                                    className="emoji-button chat-action-btn"
+                                                    onClick={() => setShowEmojiPicker(!showEmojiPicker)}
+                                                    title="Emoji Ekle"
+                                                >
+                                                    <SmileIcon size={17} />
+                                                </button>
 
-                                            <input
-                                                type="text"
-                                                placeholder="Mesaj yaz..."
-                                                maxLength={500}
-                                                onClick={() => setShowEmojiPicker(false)}
-                                                style={{ height: '40px' }}
-                                            />
-                                            <button type="submit" style={{ flexShrink: 0, height: '40px', width: '40px' }}>➤</button>
+                                                <input
+                                                    type="text"
+                                                    placeholder="Mesaj yaz..."
+                                                    maxLength={500}
+                                                    onClick={() => setShowEmojiPicker(false)}
+                                                />
+                                                <button type="submit" title="Gönder">
+                                                    <SendIcon size={15} />
+                                                </button>
+                                            </div>
                                         </form>
-                                    </div>
-                                </div>
-
-                                {/* Kontrol Çubuğu */}
-                                <div className="control-bar">
-                                    {/* Kalite Seçici */}
-                                    <QualitySelector
-                                        currentQuality={currentQuality}
-                                        onQualityChange={setQuality}
-                                    />
-
-                                    <div className="control-buttons">
-
-                                        <button
-                                            className={`control-button camera-button ${!cameraOn ? 'muted' : ''}`}
-                                            onClick={handleCameraToggle}
-                                            title={cameraOn ? 'Kamerayı Kapat' : 'Kamerayı Aç'}
-                                        >
-                                            {cameraOn ? '📷' : '📷'}
-                                        </button>
-                                        <button
-                                            className={`control-button screen-button ${isSharing ? 'active' : ''}`}
-                                            onClick={handleScreenShareClick}
-                                            title={isSharing ? 'Ekran Paylaşımını Durdur' : 'Ekran Paylaş'}
-                                        >
-                                            🖥️
-                                        </button>
-                                        <button
-                                            className="control-button leave-button"
-                                            onClick={handleLeaveRoom}
-                                            title="Odadan Ayrıl"
-                                        >
-                                            📴
-                                        </button>
                                     </div>
                                 </div>
 
@@ -1615,7 +1873,7 @@ function App() {
                                         key={consumer.id}
                                         stream={consumer.stream}
                                         muted={isDeafened}
-                                        volume={userVolumes[consumer.peerId] ?? 100}
+                                        volume={Math.min(100, Math.round(((userVolumes[consumer.peerId] ?? 100) * speakerVolume) / 100))}
                                         speakerId={activeSpeakerId}
                                     />
                                 ))}
@@ -1631,28 +1889,19 @@ function App() {
                 onSpeakerChange={setActiveSpeakerId}
                 onCameraChange={changeVideoInput}
                 onThresholdChange={(val) => setMicThreshold(val)}
+                onSpeakerVolumeChange={setSpeakerVolume}
+                onChatVolumeChange={setChatVolumeState}
             />
 
             {/* Sağ Tık Menüsü (Volume Kontrol) */}
             {contextMenu && (
                 <div
                     className="context-menu"
-                    style={{
-                        position: 'fixed',
-                        top: contextMenu.y,
-                        left: contextMenu.x,
-                        background: '#1a1a1a',
-                        border: '1px solid #333',
-                        borderRadius: '8px',
-                        padding: '10px',
-                        zIndex: 9999,
-                        boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
-                        minWidth: '150px'
-                    }}
+                    style={{ top: contextMenu.y, left: contextMenu.x }}
                     onClick={(e) => e.stopPropagation()}
                 >
-                    <div style={{ fontSize: '12px', color: '#888', marginBottom: '8px' }}>Ses Seviyesi</div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div className="context-menu-title">Ses Seviyesi</div>
+                    <div className="context-menu-slider-row">
                         <span>🔊</span>
                         <input
                             type="range"
@@ -1660,9 +1909,8 @@ function App() {
                             max="100"
                             value={userVolumes[contextMenu.peerId] ?? 100}
                             onChange={(e) => handleVolumeChange(contextMenu.peerId, Number(e.target.value))}
-                            style={{ width: '100%', cursor: 'pointer', accentColor: '#e94560' }}
                         />
-                        <span style={{ fontSize: '12px', minWidth: '30px' }}>{userVolumes[contextMenu.peerId] ?? 100}%</span>
+                        <span className="context-menu-value">{userVolumes[contextMenu.peerId] ?? 100}%</span>
                     </div>
                 </div>
             )}
@@ -1817,7 +2065,7 @@ function RemoteVideoGridItem({
 
     return (
         <div
-            className={`video-container ${hasVideo ? 'remote-video' : 'remote-no-video'}`}
+            className={`video-container ${hasVideo ? 'remote-video' : 'remote-no-video'} ${isSpeaking ? 'speaking' : ''}`}
             onContextMenu={(e) => {
                 e.preventDefault();
                 setContextMenu({
@@ -1912,8 +2160,8 @@ function SidebarPeer({
                             </span>
                         }
                         {hasScreen &&
-                            <span className="status-icon" title="Ekran Paylaşıyor">
-                                🖥️
+                            <span className="status-icon user-sharing" title="Ekran Paylaşıyor">
+                                <MonitorIcon size={15} />
                             </span>
                         }
                     </div>

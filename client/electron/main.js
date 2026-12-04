@@ -40,7 +40,7 @@ function createWindow() {
         show: false, // Explicitly show window
 
         // İkon (Görev çubuğu için)
-        icon: path.join(__dirname, '../dist/icon.png'),
+        icon: path.join(__dirname, isDev ? '../public/icon.png' : '../dist/icon.png'),
 
         // Pencere stilleri (Discord benzeri görünüm)
         backgroundColor: '#1a1a2e', // Koyu arka plan
@@ -156,6 +156,7 @@ function createWindow() {
     // ready-to-show: İçerik yüklendiğinde pencereyi göster
     mainWindow.once('ready-to-show', () => {
         mainWindow.show();
+        mainWindow.focus();
     });
 
     ipcMain.on('window-close', () => {

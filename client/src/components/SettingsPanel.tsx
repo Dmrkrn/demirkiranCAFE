@@ -1,4 +1,22 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import {
+    MicIcon,
+    CameraIcon,
+    KeyboardIcon,
+    InfoIcon,
+    CloseIcon,
+    VolumeIcon,
+    ExternalLinkIcon,
+    ChatIcon,
+} from './Icons';
+import {
+    savePreferredDevice,
+    resolvePreferredDeviceId,
+    getStoredNumber,
+    setStoredNumber,
+} from '../utils/deviceStorage';
+import { getChatVolume, setChatVolume, playChatSound, playDisconnectSound } from '../utils/sounds';
+import logo from '../assets/logo.svg';
 import './SettingsPanel.css';
 
 interface SettingsPanelProps {
@@ -8,6 +26,8 @@ interface SettingsPanelProps {
     onSpeakerChange?: (deviceId: string) => void;
     onCameraChange?: (deviceId: string) => void;
     onThresholdChange?: (threshold: number) => void;
+    onSpeakerVolumeChange?: (vol: number) => void;
+    onChatVolumeChange?: (vol: number) => void;
 }
 
 interface MediaDeviceInfo {
@@ -66,7 +86,16 @@ const formatKeyCode = (code: string): string => {
     return code;
 };
 
-export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, onMicChange, onSpeakerChange, onCameraChange, onThresholdChange }) => {
+export const SettingsPanel: React.FC<SettingsPanelProps> = ({
+    isOpen,
+    onClose,
+    onMicChange,
+    onSpeakerChange,
+    onCameraChange,
+    onThresholdChange,
+    onSpeakerVolumeChange,
+    onChatVolumeChange,
+}) => {
     const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
     const [audioOutputs, setAudioOutputs] = useState<MediaDeviceInfo[]>([]);
     const [videoInputs, setVideoInputs] = useState<MediaDeviceInfo[]>([]);
@@ -75,12 +104,21 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
     const [selectedSpeaker, setSelectedSpeaker] = useState<string>(() => localStorage.getItem('demirkiran-active-speaker') || '');
     const [selectedCamera, setSelectedCamera] = useState<string>(() => localStorage.getItem('demirkiran-active-camera') || '');
 
-    const [micVolume, setMicVolume] = useState<number>(100);
-    const [speakerVolume, setSpeakerVolume] = useState<number>(100);
+    const [micVolume, setMicVolume] = useState<number>(() => getStoredNumber('demirkiran-mic-volume', 100));
+    const [speakerVolume, setSpeakerVolume] = useState<number>(() => getStoredNumber('demirkiran-speaker-volume', 100));
+    const [chatVolume, setChatVolumeState] = useState<number>(() => getChatVolume());
     const [micThreshold, setMicThreshold] = useState<number>(() => {
         const saved = localStorage.getItem('demirkiran-mic-threshold');
         return saved ? Number(saved) : 10; // Default now 10
     });
+
+    useEffect(() => {
+        if (isOpen) {
+            setChatVolumeState(getChatVolume());
+            setSpeakerVolume(getStoredNumber('demirkiran-speaker-volume', 100));
+            setMicVolume(getStoredNumber('demirkiran-mic-volume', 100));
+        }
+    }, [isOpen]);
 
     // Test & Visualization State
     const [testStream, setTestStream] = useState<MediaStream | null>(null);
@@ -98,6 +136,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
 
     // App Version state
     const [appVersion, setAppVersion] = useState<string>('Bilinmiyor');
+    const [activeTab, setActiveTab] = useState<'audio' | 'video' | 'keybinds' | 'about'>('audio');
+
+    useEffect(() => {
+        if (!isOpen || recordingKey) return;
+        const handleEsc = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                onClose();
+            }
+        };
+        window.addEventListener('keydown', handleEsc);
+        return () => window.removeEventListener('keydown', handleEsc);
+    }, [isOpen, recordingKey, onClose]);
 
     useEffect(() => {
         if (window.electronAPI && window.electronAPI.getAppVersion) {
@@ -243,37 +293,37 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
 
                 const devices = await navigator.mediaDevices.enumerateDevices();
 
-                setAudioInputs(devices.filter(d => d.kind === 'audioinput').map(d => ({
+                const mics = devices.filter(d => d.kind === 'audioinput').map(d => ({
                     deviceId: d.deviceId,
                     label: d.label || `Mikrofon ${d.deviceId.slice(0, 5)}`,
                     kind: d.kind
-                })));
-
-                setAudioOutputs(devices.filter(d => d.kind === 'audiooutput').map(d => ({
+                }));
+                const speakers = devices.filter(d => d.kind === 'audiooutput').map(d => ({
                     deviceId: d.deviceId,
                     label: d.label || `Hoparlör ${d.deviceId.slice(0, 5)}`,
                     kind: d.kind
-                })));
-
-                setVideoInputs(devices.filter(d => d.kind === 'videoinput').map(d => ({
+                }));
+                const cams = devices.filter(d => d.kind === 'videoinput').map(d => ({
                     deviceId: d.deviceId,
                     label: d.label || `Kamera ${d.deviceId.slice(0, 5)}`,
                     kind: d.kind
-                })));
+                }));
 
-                // İlk cihazları seç (Zaten seçili değilse)
-                if (!selectedMic) {
-                    const firstMic = devices.find(d => d.kind === 'audioinput');
-                    if (firstMic) setSelectedMic(firstMic.deviceId);
+                setAudioInputs(mics);
+                setAudioOutputs(speakers);
+                setVideoInputs(cams);
+
+                const resolvedMic = resolvePreferredDeviceId(mics, 'mic');
+                if (resolvedMic) setSelectedMic(resolvedMic);
+
+                const resolvedSpeaker = resolvePreferredDeviceId(speakers, 'speaker');
+                if (resolvedSpeaker) {
+                    setSelectedSpeaker(resolvedSpeaker);
+                    onSpeakerChange?.(resolvedSpeaker);
                 }
-                if (!selectedSpeaker) {
-                    const firstSpeaker = devices.find(d => d.kind === 'audiooutput');
-                    if (firstSpeaker) setSelectedSpeaker(firstSpeaker.deviceId);
-                }
-                if (!selectedCamera) {
-                    const firstCamera = devices.find(d => d.kind === 'videoinput');
-                    if (firstCamera) setSelectedCamera(firstCamera.deviceId);
-                }
+
+                const resolvedCamera = resolvePreferredDeviceId(cams, 'camera');
+                if (resolvedCamera) setSelectedCamera(resolvedCamera);
 
             } catch (err) {
                 console.error('Cihazlar yüklenemedi:', err);
@@ -282,8 +332,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
 
         if (isOpen) {
             loadDevices();
+            navigator.mediaDevices.addEventListener('devicechange', loadDevices);
+            return () => {
+                navigator.mediaDevices.removeEventListener('devicechange', loadDevices);
+            };
         }
-    }, [isOpen, selectedMic, selectedSpeaker, selectedCamera]);
+    }, [isOpen]);
 
     // Loopback için Hoparlör Seçimi ve srcObject ataması
     useEffect(() => {
@@ -306,224 +360,387 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
 
     if (!isOpen) return null;
 
+    const tabTitles: Record<'audio' | 'video' | 'keybinds' | 'about', string> = {
+        audio: 'Ses & Mikrofon',
+        video: 'Kamera Ayarları',
+        keybinds: 'Kısayol Tuşları',
+        about: 'Uygulama Hakkında',
+    };
+
     return (
         <div className="settings-overlay" onClick={onClose}>
             <div className="settings-panel" onClick={(e) => e.stopPropagation()}>
-                <div className="settings-header">
-                    <h2>Ayarlar</h2>
-                    <button className="close-btn" onClick={onClose}>
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
-                            <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
-                        </svg>
-                    </button>
-                </div>
+                {/* Loopback Audio Element - sekme değişse bile unmount olmaz */}
+                {testStream && isLoopbackEnabled && (
+                    <audio
+                        ref={loopbackAudioRef}
+                        autoPlay
+                        playsInline
+                        style={{ display: 'none' }}
+                    />
+                )}
 
-                <div className="settings-content">
-                    {/* Ses Girişi */}
-                    <div className="settings-section">
-                        <h3>🎤 Mikrofon</h3>
-                        <select
-                            value={selectedMic}
-                            onChange={(e) => {
-                                setSelectedMic(e.target.value);
-                                onMicChange?.(e.target.value);
-                            }}
-                            className="settings-select"
+                {/* Sol Sekme Menüsü */}
+                <aside className="settings-nav">
+                    <div className="settings-nav-header">
+                        <h2>Ayarlar</h2>
+                    </div>
+
+                    <nav className="settings-nav-list">
+                        <button
+                            type="button"
+                            className={`settings-nav-item ${activeTab === 'audio' ? 'active' : ''}`}
+                            onClick={() => setActiveTab('audio')}
                         >
-                            {audioInputs.map(device => (
-                                <option key={device.deviceId} value={device.deviceId}>
-                                    {device.label}
-                                </option>
-                            ))}
-                        </select>
+                            <MicIcon size={17} />
+                            <span>Ses & Giriş</span>
+                        </button>
+                        <button
+                            type="button"
+                            className={`settings-nav-item ${activeTab === 'video' ? 'active' : ''}`}
+                            onClick={() => setActiveTab('video')}
+                        >
+                            <CameraIcon size={17} />
+                            <span>Kamera</span>
+                        </button>
+                        <button
+                            type="button"
+                            className={`settings-nav-item ${activeTab === 'keybinds' ? 'active' : ''}`}
+                            onClick={() => setActiveTab('keybinds')}
+                        >
+                            <KeyboardIcon size={17} />
+                            <span>Kısayollar</span>
+                        </button>
+                        <button
+                            type="button"
+                            className={`settings-nav-item ${activeTab === 'about' ? 'active' : ''}`}
+                            onClick={() => setActiveTab('about')}
+                        >
+                            <InfoIcon size={17} />
+                            <span>Hakkında</span>
+                        </button>
+                    </nav>
 
-                        {/* Mic Test Visualizer */}
-                        <div className="mic-test-area" style={{ margin: '15px 0', padding: '10px', background: 'rgba(0,0,0,0.2)', borderRadius: '8px' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '5px' }}>
-                                <span style={{ fontSize: '0.9rem' }}>Mikrofon Testi</span>
-                                <span style={{ fontSize: '0.8rem', color: isTestSpeaking ? '#4ade80' : '#888' }}>
-                                    {isTestSpeaking ? 'Algılanıyor' : 'Sessiz'}
-                                </span>
+                    <div className="settings-nav-footer">
+                        <button type="button" className="save-btn" onClick={onClose}>
+                            Kaydet ve Kapat
+                        </button>
+                    </div>
+                </aside>
+
+                {/* Sağ İçerik Alanı */}
+                <section className="settings-body">
+                    <header className="settings-header">
+                        <h3>{tabTitles[activeTab]}</h3>
+                        <button type="button" className="close-btn" onClick={onClose} title="Kapat">
+                            <CloseIcon size={16} />
+                        </button>
+                    </header>
+
+                    <div className="settings-content">
+                        {activeTab === 'audio' && (
+                            <>
+                                {/* Mikrofon Kartı */}
+                                <div className="settings-card">
+                                    <div className="settings-card-title">
+                                        <MicIcon size={16} />
+                                        <span>Mikrofon</span>
+                                    </div>
+
+                                    <div className="settings-select-wrap">
+                                        <select
+                                            value={selectedMic}
+                                            onChange={(e) => {
+                                                const val = e.target.value;
+                                                const dev = audioInputs.find(d => d.deviceId === val);
+                                                setSelectedMic(val);
+                                                savePreferredDevice('mic', val, dev?.label);
+                                                onMicChange?.(val);
+                                            }}
+                                            className="settings-select"
+                                        >
+                                            {audioInputs.map(device => (
+                                                <option key={device.deviceId} value={device.deviceId}>
+                                                    {device.label}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    {/* Live Mic Test Studio Box */}
+                                    <div className="mic-test-box">
+                                        <div className="mic-test-header">
+                                            <span className="mic-test-label">Canlı Mikrofon Testi</span>
+                                            <span className={`mic-test-badge ${isTestSpeaking ? 'active' : ''}`}>
+                                                <span className="mic-test-dot" />
+                                                {isTestSpeaking ? 'Algılanıyor' : 'Sessiz'}
+                                            </span>
+                                        </div>
+
+                                        <div className="mic-meter-track">
+                                            <div
+                                                className={`mic-meter-fill ${isTestSpeaking ? 'speaking' : ''}`}
+                                                style={{ width: `${testVolume}%` }}
+                                            />
+                                            <div
+                                                className="mic-threshold-pin"
+                                                style={{ left: `${micThreshold}%` }}
+                                                title="VAD Eşik Değeri"
+                                            />
+                                        </div>
+
+                                        <div className="mic-test-actions">
+                                            <button
+                                                type="button"
+                                                onClick={() => setIsLoopbackEnabled(!isLoopbackEnabled)}
+                                                className={`loopback-btn ${isLoopbackEnabled ? 'active' : ''}`}
+                                            >
+                                                {isLoopbackEnabled ? 'Testi Durdur' : 'Sesimi Duy'}
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div className="volume-control">
+                                        <span>Giriş Ses Seviyesi</span>
+                                        <input
+                                            type="range"
+                                            min="0"
+                                            max="100"
+                                            value={micVolume}
+                                            onChange={(e) => {
+                                                const val = Number(e.target.value);
+                                                setMicVolume(val);
+                                                setStoredNumber('demirkiran-mic-volume', val);
+                                            }}
+                                            className="volume-slider"
+                                        />
+                                        <span className="volume-value">{micVolume}%</span>
+                                    </div>
+
+                                    <div className="volume-control">
+                                        <span title="Bu seviyenin altındaki sesler iletilmez">Mikrofon Eşik Değeri (VAD)</span>
+                                        <input
+                                            type="range"
+                                            min="1"
+                                            max="100"
+                                            value={micThreshold}
+                                            onChange={(e) => {
+                                                const val = Number(e.target.value);
+                                                setMicThreshold(val);
+                                                localStorage.setItem('demirkiran-mic-threshold', String(val));
+                                                onThresholdChange?.(val);
+                                            }}
+                                            className="volume-slider threshold-slider"
+                                        />
+                                        <span className="volume-value">{micThreshold}</span>
+                                    </div>
+                                    <p className="settings-hint">
+                                        Çubuk üzerindeki işaretçi eşik değeridir. Ses seviyesi bu çizgiyi geçtiğinde iletilir.
+                                    </p>
+                                </div>
+
+                                {/* Hoparlör Kartı */}
+                                <div className="settings-card">
+                                    <div className="settings-card-title">
+                                        <VolumeIcon size={16} />
+                                        <span>Hoparlör (Çıkış)</span>
+                                    </div>
+
+                                    <div className="settings-select-wrap">
+                                        <select
+                                            value={selectedSpeaker}
+                                            onChange={(e) => {
+                                                const val = e.target.value;
+                                                const dev = audioOutputs.find(d => d.deviceId === val);
+                                                setSelectedSpeaker(val);
+                                                savePreferredDevice('speaker', val, dev?.label);
+                                                onSpeakerChange?.(val);
+                                            }}
+                                            className="settings-select"
+                                        >
+                                            {audioOutputs.map(device => (
+                                                <option key={device.deviceId} value={device.deviceId}>
+                                                    {device.label}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    <div className="volume-control">
+                                        <span>Çıkış Ses Seviyesi</span>
+                                        <input
+                                            type="range"
+                                            min="0"
+                                            max="100"
+                                            value={speakerVolume}
+                                            onChange={(e) => {
+                                                const val = Number(e.target.value);
+                                                setSpeakerVolume(val);
+                                                setStoredNumber('demirkiran-speaker-volume', val);
+                                                onSpeakerVolumeChange?.(val);
+                                            }}
+                                            className="volume-slider"
+                                        />
+                                        <span className="volume-value">{speakerVolume}%</span>
+                                    </div>
+                                </div>
+
+                                {/* Bildirim & Sohbet Sesleri Kartı */}
+                                <div className="settings-card">
+                                    <div className="settings-card-title">
+                                        <ChatIcon size={16} />
+                                        <span>Bildirim &amp; Sohbet Sesleri</span>
+                                    </div>
+
+                                    <div className="volume-control">
+                                        <span>Sohbet Bildirim Sesi</span>
+                                        <input
+                                            type="range"
+                                            min="0"
+                                            max="100"
+                                            value={chatVolume}
+                                            onChange={(e) => {
+                                                const val = Number(e.target.value);
+                                                setChatVolumeState(val);
+                                                setChatVolume(val);
+                                                onChatVolumeChange?.(val);
+                                            }}
+                                            className="volume-slider"
+                                        />
+                                        <span className="volume-value">{chatVolume}%</span>
+                                    </div>
+
+                                    <div className="sound-test-row">
+                                        <span className="settings-hint">0% yapıldığında sohbet mesajlarında ses çalmaz.</span>
+                                        <div className="sound-test-buttons">
+                                            <button
+                                                type="button"
+                                                className="sound-test-btn"
+                                                onClick={() => playChatSound(false)}
+                                            >
+                                                Mesaj Sesini Dene
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="sound-test-btn"
+                                                onClick={() => playDisconnectSound()}
+                                            >
+                                                Düşme Sesini Dene
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </>
+                        )}
+
+                        {activeTab === 'video' && (
+                            <div className="settings-card">
+                                <div className="settings-card-title">
+                                    <CameraIcon size={16} />
+                                    <span>Kamera Cihazı</span>
+                                </div>
+
+                                <div className="settings-select-wrap">
+                                    <select
+                                        value={selectedCamera}
+                                        onChange={(e) => {
+                                            const val = e.target.value;
+                                            const dev = videoInputs.find(d => d.deviceId === val);
+                                            setSelectedCamera(val);
+                                            savePreferredDevice('camera', val, dev?.label);
+                                            onCameraChange?.(val);
+                                        }}
+                                        className="settings-select"
+                                    >
+                                        {videoInputs.map(device => (
+                                            <option key={device.deviceId} value={device.deviceId}>
+                                                {device.label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <p className="settings-hint">
+                                    Kamera yayın kalitesini oda içerisindeki alt kontrol çubuğundan 720p / 1080p olarak değiştirebilirsiniz.
+                                </p>
                             </div>
-                            {/* Simple Visualizer Bar */}
-                            <div style={{ height: '10px', width: '100%', background: '#333', borderRadius: '5px', overflow: 'hidden', position: 'relative' }}>
-                                <div
-                                    style={{
-                                        width: `${testVolume}%`,
-                                        height: '100%',
-                                        background: isTestSpeaking ? '#4ade80' : '#fbbf24',
-                                        transition: 'width 0.1s ease',
-                                    }}
-                                />
-                                {/* Threshold Indicator */}
-                                <div
-                                    style={{
-                                        position: 'absolute',
-                                        left: `${micThreshold}%`,
-                                        top: 0,
-                                        bottom: 0,
-                                        width: '2px',
-                                        background: 'red',
-                                        zIndex: 10
-                                    }}
-                                    title="Eşik Değeri"
-                                />
+                        )}
+
+                        {activeTab === 'keybinds' && (
+                            <div className="settings-card">
+                                <div className="settings-card-title">
+                                    <KeyboardIcon size={16} />
+                                    <span>Global Kısayol Tuşları</span>
+                                </div>
+                                <p className="settings-card-desc">
+                                    uIOhook altyapısı sayesinde oyun veya başka uygulama tam ekrandayken bile arka planda çalışır.
+                                </p>
+
+                                <div className="keybind-list">
+                                    <div className="keybind-row">
+                                        <div className="keybind-info">
+                                            <span className="keybind-label">Mikrofonu Aç / Kapat</span>
+                                            <span className="keybind-sub">Anlık mikrofon susturma kısayolu</span>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            className={`keybind-btn ${recordingKey === 'toggleMic' ? 'recording' : ''}`}
+                                            onClick={() => setRecordingKey('toggleMic')}
+                                        >
+                                            {recordingKey === 'toggleMic'
+                                                ? 'Tuşa basın...'
+                                                : keybinds.toggleMicLabel || formatKeyCode(keybinds.toggleMic)}
+                                        </button>
+                                    </div>
+
+                                    <div className="keybind-row">
+                                        <div className="keybind-info">
+                                            <span className="keybind-label">Sesi Kapat / Aç (Deaf)</span>
+                                            <span className="keybind-sub">Gelen tüm oda ve müzik sesini susturur</span>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            className={`keybind-btn ${recordingKey === 'toggleSpeaker' ? 'recording' : ''}`}
+                                            onClick={() => setRecordingKey('toggleSpeaker')}
+                                        >
+                                            {recordingKey === 'toggleSpeaker'
+                                                ? 'Tuşa basın...'
+                                                : keybinds.toggleSpeakerLabel || formatKeyCode(keybinds.toggleSpeaker)}
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
+                        )}
 
-                            <button
-                                onClick={() => setIsLoopbackEnabled(!isLoopbackEnabled)}
-                                style={{
-                                    marginTop: '10px',
-                                    padding: '8px 12px',
-                                    fontSize: '0.8rem',
-                                    background: isLoopbackEnabled ? '#dc2626' : '#2563eb',
-                                    color: 'white',
-                                    border: 'none',
-                                    borderRadius: '4px',
-                                    cursor: 'pointer'
-                                }}
-                            >
-                                {isLoopbackEnabled ? 'Testi Durdur' : 'Sesimi Duy (Loopback Test)'}
-                            </button>
-                            {/* Loopback Audio Element */}
-                            {testStream && isLoopbackEnabled && (
-                                <audio
-                                    ref={loopbackAudioRef}
-                                    autoPlay
-                                    playsInline
-                                    style={{ display: 'none' }}
-                                />
-                            )}
-                        </div>
+                        {activeTab === 'about' && (
+                            <div className="settings-card settings-about-card">
+                                <div className="about-brand">
+                                    <img src={logo} alt="DemirkıranCAFE" className="about-logo" />
+                                    <div>
+                                        <div className="about-title-row">
+                                            <h4>Demirkıran<span>CAFE</span></h4>
+                                            <span className="about-version-pill">v{appVersion}</span>
+                                        </div>
+                                        <p className="about-arch">WebRTC Mediasoup SFU • Electron Desktop</p>
+                                    </div>
+                                </div>
 
-                        <div className="volume-control">
-                            <span>Giriş Ses Seviyesi</span>
-                            <input
-                                type="range"
-                                min="0"
-                                max="100"
-                                value={micVolume}
-                                onChange={(e) => setMicVolume(Number(e.target.value))}
-                                className="volume-slider"
-                            />
-                            <span className="volume-value">{micVolume}%</span>
-                        </div>
-                        <div className="volume-control">
-                            <span title="Bu seviyenin altındaki sesler iletilmez">Mikrofon Eşik Değeri (VAD)</span>
-                            <input
-                                type="range"
-                                min="1"
-                                max="100"
-                                value={micThreshold}
-                                onChange={(e) => {
-                                    const val = Number(e.target.value);
-                                    setMicThreshold(val);
-                                    localStorage.setItem('demirkiran-mic-threshold', String(val));
-                                    onThresholdChange?.(val);
-                                }}
-                                className="volume-slider threshold-slider"
-                            />
-                            <span className="volume-value">{micThreshold}</span>
-                        </div>
-                        <p className="settings-hint">Kırmızı çizgi eşik değeridir. Ses çubuğu bu çizgiyi geçtiğinde sesiniz karşıya gider.</p>
+                                <div className="about-divider" />
+
+                                <button
+                                    type="button"
+                                    className="about-link-btn"
+                                    onClick={() => window.electronAPI
+                                        ? window.electronAPI.openExternal('https://cagridemirkiran.com')
+                                        : window.open('https://cagridemirkiran.com', '_blank')}
+                                >
+                                    <span>Developed by Çağrı Demirkıran</span>
+                                    <ExternalLinkIcon size={14} />
+                                </button>
+                            </div>
+                        )}
                     </div>
-
-                    {/* Ses Çıkışı */}
-                    <div className="settings-section">
-                        <h3>🔊 Hoparlör</h3>
-                        <select
-                            value={selectedSpeaker}
-                            onChange={(e) => {
-                                setSelectedSpeaker(e.target.value);
-                                onSpeakerChange?.(e.target.value);
-                            }}
-                            className="settings-select"
-                        >
-                            {audioOutputs.map(device => (
-                                <option key={device.deviceId} value={device.deviceId}>
-                                    {device.label}
-                                </option>
-                            ))}
-                        </select>
-                        <div className="volume-control">
-                            <span>Çıkış Ses Seviyesi</span>
-                            <input
-                                type="range"
-                                min="0"
-                                max="100"
-                                value={speakerVolume}
-                                onChange={(e) => setSpeakerVolume(Number(e.target.value))}
-                                className="volume-slider"
-                            />
-                            <span className="volume-value">{speakerVolume}%</span>
-                        </div>
-                    </div>
-
-                    {/* Kamera */}
-                    <div className="settings-section">
-                        <h3>📹 Kamera</h3>
-                        <select
-                            value={selectedCamera}
-                            onChange={(e) => {
-                                setSelectedCamera(e.target.value);
-                                onCameraChange?.(e.target.value);
-                            }}
-                            className="settings-select"
-                        >
-                            {videoInputs.map(device => (
-                                <option key={device.deviceId} value={device.deviceId}>
-                                    {device.label}
-                                </option>
-                            ))}
-                        </select>
-                    </div>
-
-                    {/* Kısayol Tuşları */}
-                    <div className="settings-section">
-                        <h3>⌨️ Kısayol Tuşları</h3>
-
-                        <div className="keybind-row">
-                            <span className="keybind-label">Mikrofonu Aç/Kapat</span>
-                            <button
-                                className={`keybind-btn ${recordingKey === 'toggleMic' ? 'recording' : ''}`}
-                                onClick={() => setRecordingKey('toggleMic')}
-                            >
-                                {recordingKey === 'toggleMic'
-                                    ? 'Bir tuşa bas...'
-                                    : keybinds.toggleMicLabel || formatKeyCode(keybinds.toggleMic)}
-                            </button>
-                        </div>
-
-                        <div className="keybind-row">
-                            <span className="keybind-label">Sesi Kapat/Aç (Deaf)</span>
-                            <button
-                                className={`keybind-btn ${recordingKey === 'toggleSpeaker' ? 'recording' : ''}`}
-                                onClick={() => setRecordingKey('toggleSpeaker')}
-                            >
-                                {recordingKey === 'toggleSpeaker'
-                                    ? 'Bir tuşa bas...'
-                                    : keybinds.toggleSpeakerLabel || formatKeyCode(keybinds.toggleSpeaker)}
-                            </button>
-                        </div>
-                    </div>
-
-
-
-                    <div className="settings-footer-info" style={{ marginTop: '20px', textAlign: 'center', fontSize: '0.8rem', opacity: 0.5 }}>
-                        DemirkıranCAFE v{appVersion} • <span
-                            onClick={() => window.electronAPI?.openExternal('https://cagridemirkiran.com')}
-                            style={{ cursor: 'pointer', textDecoration: 'underline' }}
-                        >
-                            Developed by Çağrı Demirkıran
-                        </span>
-                    </div>
-                </div>
-
-                <div className="settings-footer">
-                    <button className="save-btn" onClick={onClose}>
-                        Kaydet ve Kapat
-                    </button>
-                </div>
+                </section>
             </div>
         </div>
     );

@@ -1,14 +1,14 @@
 {
   "name": "demirkiran-cafe-client",
   "private": true,
-  "version": "1.1.6",
+  "version": "1.2.0",
   "description": "DemirkiranCAFE Desktop Client - Real-time communication app",
   "main": "electron/main.js",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "electron": "electron .",
+    "electron": "node scripts/run-electron.js",
     "electron:dev": "concurrently \"npm run dev\" \"wait-on http://localhost:5173 && npm run electron\"",
     "electron:build": "npm run build && electron-builder"
   },
@@ -43,6 +43,7 @@
       "icon": "public/icon.png"
     },
     "nsis": {
+      "artifactName": "${productName}-Setup-${version}.${ext}",
       "oneClick": true,
       "allowToChangeInstallationDirectory": false,
       "runAfterFinish": true

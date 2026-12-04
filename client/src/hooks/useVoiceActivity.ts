@@ -48,6 +48,11 @@ export function useVoiceActivity({
     const analyserRef = useRef<AnalyserNode | null>(null);
     const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
     const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const thresholdRef = useRef<number>(threshold);
+
+    useEffect(() => {
+        thresholdRef.current = threshold;
+    }, [threshold]);
 
     /**
      * VAD'ı başlat
@@ -59,6 +64,9 @@ export function useVoiceActivity({
             // AudioContext oluştur
             const audioContext = new AudioContext();
             audioContextRef.current = audioContext;
+            if (audioContext.state === 'suspended') {
+                audioContext.resume().catch(() => {});
+            }
 
             // Analyser oluştur
             const analyser = audioContext.createAnalyser();
@@ -72,19 +80,37 @@ export function useVoiceActivity({
             sourceRef.current = source;
 
             // Analiz fonksiyonu - closure'da analyser'ı yakala
-            const dataArray = new Uint8Array(analyser.frequencyBinCount);
+            const freqData = new Uint8Array(analyser.frequencyBinCount);
+            const timeData = new Uint8Array(analyser.fftSize);
             let lastSpeechTime = 0;
             const HOLD_TIME = 500; // 500ms hold time
 
             const analyze = () => {
-                analyser.getByteFrequencyData(dataArray);
-                const average = dataArray.reduce((sum, value) => sum + value, 0) / dataArray.length;
-                const normalizedVolume = Math.min(100, Math.round((average / 255) * 100));
+                // Askıda kalmış AudioContext asla mikrofonu kilitlememeli (fail-open)
+                if (audioContext.state === 'suspended') {
+                    audioContext.resume().catch(() => {});
+                    setIsSpeaking(true);
+                    return;
+                }
+
+                analyser.getByteFrequencyData(freqData);
+                const freqAvg = freqData.reduce((sum, value) => sum + value, 0) / freqData.length;
+                const freqNorm = (freqAvg / 255) * 100;
+
+                analyser.getByteTimeDomainData(timeData);
+                let sumSquares = 0;
+                for (let i = 0; i < timeData.length; i++) {
+                    const centered = (timeData[i] - 128) / 128;
+                    sumSquares += centered * centered;
+                }
+                const rmsNorm = Math.sqrt(sumSquares / timeData.length) * 260;
+
+                const normalizedVolume = Math.min(100, Math.round(Math.max(freqNorm, rmsNorm)));
                 setVolume(normalizedVolume);
 
                 const now = Date.now();
                 // Eşik karşılaştırmasını normalize edilmiş birimle (0-100) yap ki UI ayarıyla tam eşleşsin
-                if (normalizedVolume > threshold) {
+                if (normalizedVolume > thresholdRef.current) {
                     setIsSpeaking(true);
                     lastSpeechTime = now;
                 } else {
@@ -102,8 +128,10 @@ export function useVoiceActivity({
             console.log('🎤 VAD başlatıldı');
         } catch (error) {
             console.error('❌ VAD başlatılamadı:', error);
+            // Hata durumunda fail-open
+            setIsSpeaking(true);
         }
-    }, [stream, smoothingTimeConstant, threshold]);
+    }, [stream, smoothingTimeConstant]);
 
     /**
      * VAD'ı durdur

@@ -1,37 +1,63 @@
-/* Quality Selector Styles */
+/* Quality Selector Styles — Compact Dock Pill */
 
 .quality-selector {
-    display: flex;
+    position: relative;
+    display: inline-flex;
     align-items: center;
-    gap: var(--spacing-sm);
+    gap: 6px;
+    background-color: var(--bg-tertiary);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-full);
+    padding: 0 12px 0 10px;
+    height: 40px;
+    transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
-.quality-selector label {
-    font-size: var(--font-size-sm);
-    color: var(--text-secondary);
+.quality-selector:hover {
+    border-color: rgba(255, 106, 43, 0.5);
+}
+
+.quality-selector:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.quality-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 8px rgba(255, 106, 43, 0.65);
+    flex-shrink: 0;
 }
 
 .quality-selector select {
-    background-color: var(--bg-tertiary);
+    appearance: none;
+    -webkit-appearance: none;
+    background: transparent;
     color: var(--text-primary);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: var(--radius-md);
-    padding: var(--spacing-xs) var(--spacing-sm);
-    font-size: var(--font-size-sm);
+    border: none;
+    padding-right: 16px;
+    font-size: 0.78rem;
+    font-weight: 600;
     cursor: pointer;
     outline: none;
 }
 
-.quality-selector select:hover {
-    border-color: var(--accent);
+.quality-selector::after {
+    content: '';
+    position: absolute;
+    right: 12px;
+    top: 50%;
+    width: 6px;
+    height: 6px;
+    border-right: 1.7px solid var(--text-secondary);
+    border-bottom: 1.7px solid var(--text-secondary);
+    transform: translateY(-65%) rotate(45deg);
+    pointer-events: none;
 }
 
-.quality-selector select:focus {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 2px rgba(233, 69, 96, 0.2);
-}
-
-.quality-info {
-    font-size: var(--font-size-xs);
-    color: var(--text-muted);
+.quality-selector select option {
+    background-color: var(--bg-secondary);
+    color: var(--text-primary);
 }

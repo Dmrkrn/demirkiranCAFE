@@ -33,8 +33,8 @@ interface UseMediaDevicesReturn {
     toggleVideo: () => void;
     toggleAudio: () => void;
     getDevices: () => Promise<void>;
-    changeAudioInput: (deviceId: string) => Promise<void>;
-    changeVideoInput: (deviceId: string) => Promise<void>;
+    changeAudioInput: (deviceId: string) => Promise<MediaStreamTrack | null>;
+    changeVideoInput: (deviceId: string) => Promise<MediaStreamTrack | null>;
 }
 
 export function useMediaDevices(): UseMediaDevicesReturn {
@@ -42,6 +42,10 @@ export function useMediaDevices(): UseMediaDevicesReturn {
     const [localStream, setLocalStream] = useState<MediaStream | null>(null);
     const [videoEnabled, setVideoEnabled] = useState(false);
     const [audioEnabled, setAudioEnabled] = useState(false);
+    const audioEnabledRef = useRef(false);
+    useEffect(() => {
+        audioEnabledRef.current = audioEnabled;
+    }, [audioEnabled]);
     const [devices, setDevices] = useState<{
         cameras: MediaDeviceInfo[];
         microphones: MediaDeviceInfo[];
@@ -212,15 +216,16 @@ export function useMediaDevices(): UseMediaDevicesReturn {
             const audioTrack = streamRef.current.getAudioTracks()[0];
             if (audioTrack) {
                 // VAD (Voice Activity Detection) track.enabled'i değiştirebildiği için
-                // track.enabled'a güvenemeyiz. Logical state'i (audioEnabled) baz alıyoruz.
-                const newState = !audioEnabled;
+                // track.enabled'a güvenemeyiz. Logical state'i (audioEnabledRef) baz alıyoruz.
+                const newState = !audioEnabledRef.current;
 
                 audioTrack.enabled = newState;
+                audioEnabledRef.current = newState;
                 setAudioEnabled(newState);
                 console.log(`🎤 Ses: ${newState ? 'açık' : 'kapalı'} (Logical)`);
             }
         }
-    }, [audioEnabled]);
+    }, []);
 
     // Cleanup: Component unmount olduğunda medyayı durdur
     useEffect(() => {
@@ -239,34 +244,86 @@ export function useMediaDevices(): UseMediaDevicesReturn {
         toggleVideo,
         toggleAudio,
         getDevices,
-        changeAudioInput: async (deviceId: string) => {
-            if (!localStream) return;
-            // Stop current audio track
-            localStream.getAudioTracks().forEach(t => t.stop());
+        changeAudioInput: async (deviceId: string): Promise<MediaStreamTrack | null> => {
+            const currentStream = streamRef.current;
+            if (!currentStream) return null;
 
-            // Start new with specific device
-            await startMedia({
-                audio: {
-                    deviceId: { exact: deviceId },
-                    echoCancellation: true,
-                    noiseSuppression: true,
-                    autoGainControl: true,
-                    sampleRate: 48000,
-                    channelCount: 2
-                },
-                video: videoEnabled // Keep video state
-            });
+            try {
+                const newAudioStream = await navigator.mediaDevices.getUserMedia({
+                    audio: {
+                        ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
+                        echoCancellation: true,
+                        noiseSuppression: true,
+                        autoGainControl: true,
+                        sampleRate: 48000,
+                        channelCount: 2,
+                    },
+                    video: false,
+                });
+
+                const newAudioTrack = newAudioStream.getAudioTracks()[0] || null;
+                if (!newAudioTrack) return null;
+
+                newAudioTrack.enabled = audioEnabledRef.current;
+
+                // Eski audio track'lerini durdur ve çıkar (video track'e dokunma)
+                currentStream.getAudioTracks().forEach((t) => {
+                    t.stop();
+                    currentStream.removeTrack(t);
+                });
+
+                currentStream.addTrack(newAudioTrack);
+                const updatedStream = new MediaStream(currentStream.getTracks());
+                streamRef.current = updatedStream;
+                setLocalStream(updatedStream);
+
+                console.log('🎤 Mikrofon değiştirildi:', newAudioTrack.label);
+                return newAudioTrack;
+            } catch (err) {
+                console.error('❌ Mikrofon değiştirilemedi:', err);
+                return null;
+            }
         },
-        changeVideoInput: async (deviceId: string) => {
-            if (!localStream) return;
-            // Stop current video track
-            localStream.getVideoTracks().forEach(t => t.stop());
+        changeVideoInput: async (deviceId: string): Promise<MediaStreamTrack | null> => {
+            const currentStream = streamRef.current;
+            if (!currentStream) return null;
 
-            // Start new with specific device
-            await startMedia({
-                audio: audioEnabled, // Keep audio state
-                video: { deviceId: { exact: deviceId } }
-            });
+            const existingVideoTracks = currentStream.getVideoTracks();
+            if (existingVideoTracks.length === 0) {
+                // Kamera şu an kapalı; tercih kaydedildi, açılınca kullanılacak
+                return null;
+            }
+
+            try {
+                const newVideoStream = await navigator.mediaDevices.getUserMedia({
+                    audio: false,
+                    video: {
+                        ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 },
+                        frameRate: { ideal: 30 },
+                    },
+                });
+
+                const newVideoTrack = newVideoStream.getVideoTracks()[0] || null;
+                if (!newVideoTrack) return null;
+
+                existingVideoTracks.forEach((t) => {
+                    t.stop();
+                    currentStream.removeTrack(t);
+                });
+
+                currentStream.addTrack(newVideoTrack);
+                const updatedStream = new MediaStream(currentStream.getTracks());
+                streamRef.current = updatedStream;
+                setLocalStream(updatedStream);
+
+                console.log('📹 Kamera değiştirildi:', newVideoTrack.label);
+                return newVideoTrack;
+            } catch (err) {
+                console.error('❌ Kamera değiştirilemedi:', err);
+                return null;
+            }
         }
     };
 }

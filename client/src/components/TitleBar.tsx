@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import logo from '../assets/logo.svg';
 import './TitleBar.css';
 
 export const TitleBar: React.FC = () => {
@@ -19,6 +20,7 @@ export const TitleBar: React.FC = () => {
     return (
         <header className="title-bar">
             <div className="title-bar-drag-region">
+                <img src={logo} alt="" className="app-icon-img" />
                 <div className="app-title">
                     DemirkıranCAFE
                     {version && <span style={{ fontSize: '0.7em', opacity: 0.6, marginLeft: '8px' }}>v{version}</span>}

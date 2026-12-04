@@ -59,6 +59,8 @@ interface UseMediasoupReturn {
     isDeviceLoaded: boolean;
     producers: Producer[];
     consumers: Consumer[];
+    sendTransportState: string;
+    recvTransportState: string;
 
     // Metodlar
     loadDevice: () => Promise<boolean>;
@@ -85,6 +87,11 @@ export function useMediasoup({ request }: UseMediasoupProps): UseMediasoupReturn
     const [isDeviceLoaded, setIsDeviceLoaded] = useState(false);
     const [producers, setProducers] = useState<Producer[]>([]);
     const [consumers, setConsumers] = useState<Consumer[]>([]);
+    const [sendTransportState, setSendTransportState] = useState<string>('new');
+    const [recvTransportState, setRecvTransportState] = useState<string>('new');
+
+    const producersRef = useRef<Producer[]>([]);
+    const consumersRef = useRef<Consumer[]>([]);
 
     /**
      * ADIM 1: Device'ı Yükle
@@ -163,15 +170,16 @@ export function useMediasoup({ request }: UseMediasoupProps): UseMediasoupReturn
             });
 
             // Produce eventi (yeni producer oluşturulduğunda)
-            sendTransport.on('produce', async ({ kind, rtpParameters }, callback, errback) => {
+            sendTransport.on('produce', async ({ kind, rtpParameters, appData }, callback, errback) => {
                 try {
                     const { producerId } = await request<
-                        { transportId: string; kind: string; rtpParameters: types.RtpParameters },
+                        { transportId: string; kind: string; rtpParameters: types.RtpParameters; appData?: any },
                         { producerId: string }
                     >('produce', {
                         transportId: sendTransport.id,
                         kind,
                         rtpParameters,
+                        appData,
                     });
                     callback({ id: producerId }); // Producer ID'yi döndür
                 } catch (error) {
@@ -179,7 +187,13 @@ export function useMediasoup({ request }: UseMediasoupProps): UseMediasoupReturn
                 }
             });
 
+            sendTransport.on('connectionstatechange', (state) => {
+                console.log('📡 SendTransport state:', state);
+                setSendTransportState(state);
+            });
+
             sendTransportRef.current = sendTransport;
+            setSendTransportState(sendTransport.connectionState || 'new');
             console.log('✅ Send Transport oluşturuldu:', sendTransport.id);
 
             // === RECV TRANSPORT (Başkalarını izlemek için) ===
@@ -209,7 +223,13 @@ export function useMediasoup({ request }: UseMediasoupProps): UseMediasoupReturn
                 }
             });
 
+            recvTransport.on('connectionstatechange', (state) => {
+                console.log('📡 RecvTransport state:', state);
+                setRecvTransportState(state);
+            });
+
             recvTransportRef.current = recvTransport;
+            setRecvTransportState(recvTransport.connectionState || 'new');
             console.log('✅ Recv Transport oluşturuldu:', recvTransport.id);
 
             return true;
@@ -261,9 +281,18 @@ export function useMediasoup({ request }: UseMediasoupProps): UseMediasoupReturn
                 },
                 codec: codec, // VP9 tercihi
                 appData: appData,
+                stopTracks: false,
             });
 
-            setProducers(prev => [...prev, { id: producer.id, kind: 'video', producer }]);
+            if (producer.paused) {
+                producer.resume();
+            }
+
+            setProducers(prev => {
+                const next = [...prev, { id: producer.id, kind: 'video' as const, producer }];
+                producersRef.current = next;
+                return next;
+            });
             console.log('✅ Video producer oluşturuldu:', producer.id);
 
             return producer.id;
@@ -289,10 +318,19 @@ export function useMediasoup({ request }: UseMediasoupProps): UseMediasoupReturn
 
             const producer = await sendTransportRef.current.produce({
                 track,
-                appData: appData
+                appData: appData,
+                stopTracks: false,
             });
 
-            setProducers(prev => [...prev, { id: producer.id, kind: 'audio', producer }]);
+            if (producer.paused) {
+                producer.resume();
+            }
+
+            setProducers(prev => {
+                const next = [...prev, { id: producer.id, kind: 'audio' as const, producer }];
+                producersRef.current = next;
+                return next;
+            });
             console.log('✅ Audio producer oluşturuldu:', producer.id);
 
             return producer.id;
@@ -368,15 +406,19 @@ export function useMediasoup({ request }: UseMediasoupProps): UseMediasoupReturn
             // MediaStream oluştur (video elementine bağlamak için)
             const stream = new MediaStream([consumer.track]);
 
-            setConsumers(prev => [...prev, {
-                id: consumer.id,
-                producerId: consumeParams.producerId,
-                peerId: consumeParams.peerId,
-                kind: consumeParams.kind,
-                consumer,
-                stream,
-                appData: consumeParams.appData, // <-- YENİ
-            }]);
+            setConsumers(prev => {
+                const next = [...prev, {
+                    id: consumer.id,
+                    producerId: consumeParams.producerId,
+                    peerId: consumeParams.peerId,
+                    kind: consumeParams.kind,
+                    consumer,
+                    stream,
+                    appData: consumeParams.appData, // <-- YENİ
+                }];
+                consumersRef.current = next;
+                return next;
+            });
 
             console.log(`✅ ${consumeParams.kind} consumer oluşturuldu:`, consumer.id, 'user:', consumeParams.peerId);
         } catch (error) {
@@ -391,20 +433,24 @@ export function useMediasoup({ request }: UseMediasoupProps): UseMediasoupReturn
      * Tek bir producer'ı kapat
      */
     const closeProducer = useCallback((producerId: string) => {
-        const producerEntry = producers.find(p => p.id === producerId);
+        const producerEntry = producersRef.current.find(p => p.id === producerId);
         if (producerEntry) {
             producerEntry.producer.close();
 
             // Sunucuya bildir (ÖNEMLİ: Karşı tarafın consumer'ının kapanması için şart!)
             request('closeProducer', { producerId }).catch(console.error);
 
-            setProducers(prev => prev.filter(p => p.id !== producerId));
+            setProducers(prev => {
+                const next = prev.filter(p => p.id !== producerId);
+                producersRef.current = next;
+                return next;
+            });
             console.log('🛑 Producer kapatıldı:', producerId);
         }
-    }, [producers, request]);
+    }, [request]);
 
     const replaceTrack = useCallback(async (producerId: string, track: MediaStreamTrack): Promise<boolean> => {
-        const producerEntry = producers.find(p => p.id === producerId);
+        const producerEntry = producersRef.current.find(p => p.id === producerId);
         if (!producerEntry) {
             console.error('❌ replaceTrack: Producer bulunamadı:', producerId);
             return false;
@@ -413,13 +459,16 @@ export function useMediasoup({ request }: UseMediasoupProps): UseMediasoupReturn
         try {
             console.log(`🔄 ${producerEntry.kind} track değiştiriliyor:`, producerId);
             await producerEntry.producer.replaceTrack({ track });
+            if (producerEntry.producer.paused) {
+                producerEntry.producer.resume();
+            }
             console.log(`✅ ${producerEntry.kind} track başarıyla değiştirildi!`);
             return true;
         } catch (error) {
             console.error('❌ replaceTrack hatası:', error);
             return false;
         }
-    }, [producers]);
+    }, []);
 
     /**
      * Producer ID'ye göre consumer'ı kapat ve kaldır
@@ -432,7 +481,9 @@ export function useMediasoup({ request }: UseMediasoupProps): UseMediasoupReturn
                 consumer.consumer.close();
                 console.log('🗑️ Consumer kapatıldı (producer kapandı):', producerId);
             }
-            return prev.filter(c => c.producerId !== producerId);
+            const next = prev.filter(c => c.producerId !== producerId);
+            consumersRef.current = next;
+            return next;
         });
     }, []);
 
@@ -441,26 +492,36 @@ export function useMediasoup({ request }: UseMediasoupProps): UseMediasoupReturn
      */
     const closeAll = useCallback(() => {
         // Producer'ları kapat
-        producers.forEach(p => p.producer.close());
+        producersRef.current.forEach(p => {
+            try { p.producer.close(); } catch { }
+        });
+        producersRef.current = [];
         setProducers([]);
 
         // Consumer'ları kapat
-        consumers.forEach(c => c.consumer.close());
+        consumersRef.current.forEach(c => {
+            try { c.consumer.close(); } catch { }
+        });
+        consumersRef.current = [];
         setConsumers([]);
 
         // Transport'ları kapat
-        sendTransportRef.current?.close();
-        recvTransportRef.current?.close();
+        try { sendTransportRef.current?.close(); } catch { }
+        try { recvTransportRef.current?.close(); } catch { }
         sendTransportRef.current = null;
         recvTransportRef.current = null;
+        setSendTransportState('new');
+        setRecvTransportState('new');
 
         console.log('🧹 Tüm mediasoup kaynakları temizlendi');
-    }, [producers, consumers]);
+    }, []);
 
     return {
         isDeviceLoaded,
         producers,
         consumers,
+        sendTransportState,
+        recvTransportState,
         loadDevice,
         createTransports,
         produceVideo,

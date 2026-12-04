@@ -61,6 +61,7 @@
     inset: -3px;
     border-radius: 50%;
     border: 2px solid var(--success);
+    box-shadow: 0 0 10px rgba(74, 222, 128, 0.4);
     animation: speaking-ring 0.6s infinite alternate;
 }
 
@@ -78,7 +79,7 @@
 
 /* Speaking state */
 .avatar.avatar-speaking {
-    box-shadow: 0 0 0 2px var(--success);
+    box-shadow: 0 0 0 2px var(--success), 0 0 14px rgba(74, 222, 128, 0.3);
 }
 
 /* Initials avatar */

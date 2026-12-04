@@ -14,17 +14,22 @@ interface QualitySelectorProps {
 }
 
 const qualityLabels: Record<QualityPreset, string> = {
-    hd60: '720p 60 FPS (Hızlı)',
-    fhd60: '1080p 60 FPS (Net)',
+    hd60: '720p 60fps',
+    fhd60: '1080p 60fps',
 };
 
 export function QualitySelector({ currentQuality, onQualityChange }: QualitySelectorProps) {
+    const preset = QUALITY_PRESETS[currentQuality];
     return (
-        <div className="quality-selector">
-            <label>Kalite:</label>
+        <div
+            className="quality-selector"
+            title={`Yayın Kalitesi: ${preset.width}x${preset.height} @ ${preset.frameRate}fps`}
+        >
+            <span className="quality-dot" aria-hidden="true" />
             <select
                 value={currentQuality}
                 onChange={(e) => onQualityChange(e.target.value as QualityPreset)}
+                aria-label="Yayın Kalitesi"
             >
                 {Object.entries(qualityLabels).map(([key, label]) => (
                     <option key={key} value={key}>
@@ -32,9 +37,6 @@ export function QualitySelector({ currentQuality, onQualityChange }: QualitySele
                     </option>
                 ))}
             </select>
-            <div className="quality-info">
-                {QUALITY_PRESETS[currentQuality].width}x{QUALITY_PRESETS[currentQuality].height} @ {QUALITY_PRESETS[currentQuality].frameRate}fps
-            </div>
         </div>
     );
 }
