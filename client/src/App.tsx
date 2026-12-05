@@ -560,6 +560,22 @@ function App() {
     const consumersRef = useRef(consumers);
     useEffect(() => { consumersRef.current = consumers; }, [consumers]);
 
+    const knownRoomPeersRef = useRef<Set<string>>(new Set());
+    useEffect(() => {
+        if (!isJoined) {
+            knownRoomPeersRef.current.clear();
+            return;
+        }
+        const currentIds = new Set<string>();
+        peers.forEach((p) => {
+            const pRoom = p.roomId || 'main';
+            if (p.id !== clientId && pRoom === selectedRoom) {
+                currentIds.add(p.id);
+            }
+        });
+        knownRoomPeersRef.current = currentIds;
+    }, [peers, selectedRoom, clientId, isJoined]);
+
     const handleLeaveStream = useCallback((peerId: string, videoProducerId: string) => {
         const peerScreenConsumers = consumersRef.current.filter(
             c => c.peerId === peerId && c.appData?.isScreen
@@ -583,16 +599,26 @@ function App() {
         if (!socket || !isJoined) return;
 
         const handlePeerJoined = (data: { peerId: string; username: string; roomId?: string }) => {
-            if (data.peerId !== clientId && (!data.roomId || data.roomId === selectedRoom)) {
-                console.log('🔔 Bir kullanıcı katıldı, ses çalınıyor...');
+            const targetRoom = data.roomId || 'main';
+            if (
+                data.peerId !== clientId &&
+                targetRoom === selectedRoomRef.current &&
+                !knownRoomPeersRef.current.has(data.peerId)
+            ) {
+                knownRoomPeersRef.current.add(data.peerId);
+                console.log('🔔 Bir kullanıcı katıldı, ses çalınıyor:', data.username);
                 playJoinSound();
             }
         };
 
         const handlePeerLeft = (data: { peerId: string; roomId?: string }) => {
-            if (!data.roomId || data.roomId === selectedRoom) {
-                console.log('👋 Bir kullanıcı ayrıldı, ses çalınıyor:', data.peerId);
+            const wasInMyRoom = data.peerId !== clientId && knownRoomPeersRef.current.has(data.peerId);
+            if (wasInMyRoom) {
+                knownRoomPeersRef.current.delete(data.peerId);
+                console.log('👋 Odadaki kullanıcı ayrıldı, ses çalınıyor:', data.peerId);
                 playLeaveSound();
+            } else {
+                console.debug('🔇 Odada olmayan/anonim socket ayrıldı (ses çalınmadı):', data.peerId);
             }
             consumersRef.current
                 .filter(c => c.peerId === data.peerId)

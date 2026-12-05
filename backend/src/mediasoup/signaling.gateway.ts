@@ -83,9 +83,11 @@ export class SignalingGateway implements OnGatewayConnection, OnGatewayDisconnec
     handleDisconnect(client: Socket) {
         this.logger.log(`🔌 Client ayrıldı: ${client.id}`);
 
-        // RommId bilgisini al (silmeden önce)
         const clientInfo = this.clients.get(client.id);
-        const roomId = (clientInfo as any)?.roomId || 'main'; // Fallback
+        const roomId = (clientInfo as any)?.roomId;
+        const hadJoinedRoom = Boolean(
+            roomId && ((clientInfo as any)?.deviceId || (clientInfo?.username && clientInfo.username !== 'Anonim'))
+        );
 
         // Mediasoup kaynaklarını temizle
         this.mediasoupService.cleanupClient(client.id);
@@ -93,8 +95,10 @@ export class SignalingGateway implements OnGatewayConnection, OnGatewayDisconnec
         // Client bilgilerini sil
         this.clients.delete(client.id);
 
-        // Diğer client'lara haber ver (Tüm bağlı kullanıcılara bildir ki sol panel güncel kalsın)
-        this.server.emit('peer-left', { peerId: client.id, roomId });
+        // Sadece gerçekten bir odaya katılmış kullanıcı ayrıldıysa peer-left yayınla
+        if (hadJoinedRoom) {
+            this.server.emit('peer-left', { peerId: client.id, roomId });
+        }
     }
 
     /**
