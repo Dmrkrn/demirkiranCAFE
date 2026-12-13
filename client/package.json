@@ -1,7 +1,7 @@
 {
   "name": "demirkiran-cafe-client",
   "private": true,
-  "version": "1.2.5",
+  "version": "1.2.6",
   "description": "DemirkiranCAFE Desktop Client - Real-time communication app",
   "main": "electron/main.js",
   "scripts": {

@@ -1004,11 +1004,29 @@ function App() {
     }, [sendTransportState, recvTransportState, isJoined, isConnected, triggerMediaRecovery]);
 
     // Sunucu tarafında oda kaydı kaybolduysa (odada tek başına kalma durumu) uyar ve otomatik yenile
+    const handledRegistrationTickRef = useRef(0);
+    const joinedAtRef = useRef(0);
+    const registrationLostTickRef = useRef(registrationLostTick);
+    registrationLostTickRef.current = registrationLostTick;
+
     useEffect(() => {
-        if (registrationLostTick > 0 && isJoined && isConnected && !rejoiningRef.current) {
-            console.warn('⚠️ Sunucu oda kaydı kayboldu, yeniden bağlanılıyor...');
-            triggerMediaRecovery();
+        if (isJoined) {
+            joinedAtRef.current = Date.now();
+            handledRegistrationTickRef.current = registrationLostTickRef.current;
+        } else {
+            joinedAtRef.current = 0;
         }
+    }, [isJoined]);
+
+    useEffect(() => {
+        if (registrationLostTick <= handledRegistrationTickRef.current) return;
+        // Bu tick'i her durumda tüket ki ileride tekrar tetiklenmesin
+        handledRegistrationTickRef.current = registrationLostTick;
+        if (!isJoined || !isConnected || rejoiningRef.current) return;
+        // Katılımdan hemen sonra (uçuştaki eski getUsers cevapları) 8 sn tolerans
+        if (!joinedAtRef.current || Date.now() - joinedAtRef.current < 8000) return;
+        console.warn('⚠️ Sunucu oda kaydı kayboldu, yeniden bağlanılıyor...');
+        triggerMediaRecovery();
     }, [registrationLostTick, isJoined, isConnected, triggerMediaRecovery]);
 
     /**
