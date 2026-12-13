@@ -318,11 +318,11 @@ export function useMediasoup({ request }: UseMediasoupProps): UseMediasoupReturn
 
             const producer = await sendTransportRef.current.produce({
                 track,
-                codecOptions: appData?.isScreen ? {
+                codecOptions: (appData?.isScreen || appData?.isDjMusic) ? {
                     opusStereo: true,
                     opusFec: true,
                     opusDtx: false,
-                    opusMaxAverageBitrate: 128000,
+                    opusMaxAverageBitrate: appData?.isDjMusic ? 160000 : 128000,
                 } : undefined,
                 appData: appData,
                 stopTracks: false,

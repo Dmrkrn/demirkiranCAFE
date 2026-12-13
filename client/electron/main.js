@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, session } = require('electron');
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const log = require('electron-log');
 
@@ -227,6 +227,7 @@ ipcMain.on('install-update', () => {
  */
 app.on('window-all-closed', () => {
     stopLoopbackProcess();
+    stopDjLoopbackProcess();
     // macOS'ta Command+Q yapılana kadar uygulamayı açık tut
     if (process.platform !== 'darwin') {
         app.quit();
@@ -290,6 +291,7 @@ setTimeout(() => {
 app.on('will-quit', () => {
     uIOhook.stop();
     stopLoopbackProcess();
+    stopDjLoopbackProcess();
 });
 
 // ==========================================
@@ -392,6 +394,145 @@ ipcMain.handle('start-process-loopback', async (event) => {
 
 ipcMain.handle('stop-process-loopback', async () => {
     stopLoopbackProcess();
+    return { success: true };
+});
+
+// ==========================================
+// Windows WASAPI Process Loopback (DJ Modu - Uygulama Sesi Paylaşımı)
+// ==========================================
+let djLoopbackProcess = null;
+
+function stopDjLoopbackProcess() {
+    const proc = djLoopbackProcess;
+    djLoopbackProcess = null;
+    if (proc && !proc.killed) {
+        try {
+            proc.kill();
+        } catch (err) {
+            log.warn('⚠️ DJ AudioLoopback durdurulamadı:', err);
+        }
+    }
+}
+
+ipcMain.handle('list-audio-apps', async () => {
+    if (process.platform !== 'win32') {
+        return [];
+    }
+
+    const exePath = getAudioLoopbackPath();
+    if (!fs.existsSync(exePath)) {
+        log.warn('⚠️ AudioLoopback.exe bulunamadı (list-audio-apps):', exePath);
+        return [];
+    }
+
+    return new Promise((resolve) => {
+        execFile(
+            exePath,
+            ['list', String(process.pid)],
+            { windowsHide: true, encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024 },
+            (err, stdout) => {
+                if (err) {
+                    log.warn('⚠️ list-audio-apps hatası:', err.message);
+                    resolve([]);
+                    return;
+                }
+                try {
+                    const parsed = JSON.parse((stdout || '[]').trim() || '[]');
+                    resolve(Array.isArray(parsed) ? parsed : []);
+                } catch (parseErr) {
+                    log.warn('⚠️ list-audio-apps JSON parse hatası:', parseErr.message);
+                    resolve([]);
+                }
+            }
+        );
+    });
+});
+
+ipcMain.handle('start-dj-loopback', async (event, targetPid) => {
+    if (process.platform !== 'win32') {
+        return { success: false, error: 'Unsupported platform' };
+    }
+
+    const pidNum = Number(targetPid);
+    if (!Number.isInteger(pidNum) || pidNum <= 0) {
+        return { success: false, error: 'Geçersiz uygulama PID' };
+    }
+
+    stopDjLoopbackProcess();
+
+    const exePath = getAudioLoopbackPath();
+    if (!fs.existsSync(exePath)) {
+        log.error('❌ AudioLoopback.exe bulunamadı:', exePath);
+        return { success: false, error: 'AudioLoopback.exe bulunamadı' };
+    }
+
+    return new Promise((resolve) => {
+        let settled = false;
+        let stderrText = '';
+        let remainder = Buffer.alloc(0);
+
+        const finish = (result) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeoutId);
+            resolve(result);
+        };
+
+        const proc = spawn(exePath, ['include', String(pidNum), String(process.pid)], {
+            windowsHide: true,
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        djLoopbackProcess = proc;
+
+        const timeoutId = setTimeout(() => {
+            if (!settled) {
+                log.error('❌ DJ AudioLoopback başlatma zaman aşımı');
+                if (djLoopbackProcess === proc) stopDjLoopbackProcess();
+                finish({ success: false, error: 'DJ loopback start timeout' });
+            }
+        }, 3000);
+
+        proc.stderr.on('data', (chunk) => {
+            stderrText += chunk.toString('utf8');
+            if (stderrText.includes('READY')) {
+                log.info('🎧 DJ WASAPI process loopback aktif (target PID:', pidNum, ')');
+                finish({ success: true });
+            }
+        });
+
+        proc.stdout.on('data', (chunk) => {
+            if (djLoopbackProcess !== proc) return;
+            const buf = remainder.length > 0 ? Buffer.concat([remainder, chunk]) : chunk;
+            const alignedLen = buf.length - (buf.length % 8);
+            remainder = alignedLen < buf.length ? Buffer.from(buf.subarray(alignedLen)) : Buffer.alloc(0);
+
+            if (alignedLen > 0 && !event.sender.isDestroyed()) {
+                event.sender.send('dj-loopback-audio', buf.subarray(0, alignedLen));
+            }
+        });
+
+        proc.on('error', (err) => {
+            log.error('❌ DJ AudioLoopback process hatası:', err);
+            if (djLoopbackProcess === proc) djLoopbackProcess = null;
+            finish({ success: false, error: err.message });
+        });
+
+        proc.on('exit', (code) => {
+            const wasActive = djLoopbackProcess === proc;
+            if (wasActive) djLoopbackProcess = null;
+            if (!settled) {
+                const errMsg = stderrText.trim() || `Exited with code ${code}`;
+                log.error('❌ DJ AudioLoopback erken kapandı:', errMsg);
+                finish({ success: false, error: errMsg });
+            } else if (wasActive && !event.sender.isDestroyed()) {
+                event.sender.send('dj-loopback-ended', { code });
+            }
+        });
+    });
+});
+
+ipcMain.handle('stop-dj-loopback', async () => {
+    stopDjLoopbackProcess();
     return { success: true };
 });
 

@@ -12,11 +12,24 @@ interface DesktopSource {
     thumbnail: string;
 }
 
+export interface AudioAppInfo {
+    pid: number;
+    processName: string;
+    title: string;
+    active: boolean;
+    hasAudioSession: boolean;
+}
+
 interface ElectronAPI {
     getDesktopSources: () => Promise<DesktopSource[]>;
     startProcessLoopback: () => Promise<{ success: boolean; error?: string }>;
     stopProcessLoopback: () => Promise<{ success: boolean }>;
     onProcessLoopbackAudio: (callback: (chunk: Uint8Array) => void) => () => void;
+    listAudioApps: () => Promise<AudioAppInfo[]>;
+    startDjLoopback: (targetPid: number) => Promise<{ success: boolean; error?: string }>;
+    stopDjLoopback: () => Promise<{ success: boolean }>;
+    onDjLoopbackAudio: (callback: (chunk: Uint8Array) => void) => () => void;
+    onDjLoopbackEnded: (callback: (info: { code: number | null }) => void) => () => void;
     platform: string;
     electronVersion: string;
     minimizeWindow: () => void;

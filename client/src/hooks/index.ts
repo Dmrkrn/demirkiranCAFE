@@ -6,3 +6,4 @@ export { useScreenShare } from './useScreenShare';
 export { useVoiceActivity } from './useVoiceActivity';
 export { useQualitySettings, QUALITY_PRESETS, SIMULCAST_ENCODINGS } from './useQualitySettings';
 export { usePing } from './usePing';
+export { useDjAudio } from './useDjAudio';

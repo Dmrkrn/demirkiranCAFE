@@ -1,6 +1,7 @@
 import { useRef, useEffect, useState, useCallback } from 'react';
 import logo from './assets/logo.svg';
-import { useSocket, useMediasoup, useMediaDevices, useScreenShare, useVoiceActivity, useQualitySettings, usePing } from './hooks';
+import { useSocket, useMediasoup, useMediaDevices, useScreenShare, useVoiceActivity, useQualitySettings, usePing, useDjAudio } from './hooks';
+import type { AudioAppInfo } from './types/electron';
 import { useAudioLevel } from './hooks/useAudioLevel';
 import { ScreenSharePicker } from './components/ScreenSharePicker';
 import { QualitySelector } from './components/QualitySelector';
@@ -267,6 +268,29 @@ function App() {
         stopScreenShare,
     } = useScreenShare();
 
+    const {
+        isDjActive,
+        activeApp: activeDjApp,
+        availableApps: availableDjApps,
+        isLoadingApps: isLoadingDjApps,
+        djError,
+        refreshApps: refreshDjApps,
+        startDjAudio,
+        stopDjAudio,
+    } = useDjAudio();
+
+    const djAudioProducerIdRef = useRef<string | null>(null);
+    const [musicBotVolume, setMusicBotVolume] = useState<number>(() => {
+        const stored = localStorage.getItem('musicBotVolume');
+        return stored ? parseInt(stored) : 70;
+    });
+    const [musicBotMuted, setMusicBotMuted] = useState<boolean>(false);
+
+    const handleMusicVolumeChange = useCallback((volume: number, muted: boolean) => {
+        setMusicBotVolume(volume);
+        setMusicBotMuted(muted);
+    }, []);
+
     // Local Screen Share Preview State (Echo Prevention)
     const [showLocalScreenPreview, setShowLocalScreenPreview] = useState(false);
 
@@ -386,8 +410,8 @@ function App() {
             const audioTrack = localStream.getAudioTracks()[0];
             const videoTrack = localStream.getVideoTracks()[0];
 
-            // Sadece mikrofon ve kamera producer'larını bul (ekran paylaşımı hariç)
-            const audioProducer = producers.find(p => p.kind === 'audio' && !p.producer.appData?.isScreen);
+            // Sadece mikrofon ve kamera producer'larını bul (ekran paylaşımı ve DJ hariç)
+            const audioProducer = producers.find(p => p.kind === 'audio' && !p.producer.appData?.isScreen && !p.producer.appData?.isDjMusic);
             const videoProducer = producers.find(p => p.kind === 'video' && !p.producer.appData?.isScreen);
 
             if (audioTrack) {
@@ -632,7 +656,7 @@ function App() {
             });
         };
 
-        const handleNewProducer = async (data: { producerId: string; peerId: string; kind: string; appData?: { isScreen?: boolean } }) => {
+        const handleNewProducer = async (data: { producerId: string; peerId: string; kind: string; appData?: { isScreen?: boolean; isDjMusic?: boolean; djAppTitle?: string } }) => {
             console.log('🆕 Yeni producer algılandı:', data.producerId, 'from', data.peerId, 'isScreen:', data.appData?.isScreen);
             try {
                 if (data.peerId === clientId) return;
@@ -1000,6 +1024,8 @@ function App() {
         setScreenAudioMap({});
         stopMedia();
         stopScreenShare();
+        stopDjAudio();
+        djAudioProducerIdRef.current = null;
         setCameraOn(false);
         cameraProducerIdRef.current = null;
         setJoiningStatus('idle');
@@ -1059,6 +1085,49 @@ function App() {
             setCameraOn(false);
         }
     };
+
+    const handleStartDj = useCallback(async (app: AudioAppInfo) => {
+        if (!isJoined) return;
+        const stream = await startDjAudio(app, () => {
+            if (djAudioProducerIdRef.current) {
+                closeProducer(djAudioProducerIdRef.current);
+                djAudioProducerIdRef.current = null;
+            }
+        });
+        if (!stream) return;
+
+        if (djAudioProducerIdRef.current) {
+            closeProducer(djAudioProducerIdRef.current);
+            djAudioProducerIdRef.current = null;
+        }
+
+        const audioTrack = stream.getAudioTracks()[0];
+        if (audioTrack) {
+            try {
+                const pid = await produceAudio(audioTrack, { isDjMusic: true, djAppTitle: app.title });
+                djAudioProducerIdRef.current = pid;
+                console.log('🎧 DJ audio producer oluşturuldu:', pid, app.title);
+            } catch (err) {
+                console.error('❌ DJ audio producer oluşturulamadı:', err);
+                stopDjAudio();
+            }
+        }
+    }, [isJoined, startDjAudio, stopDjAudio, closeProducer, produceAudio]);
+
+    const handleStopDj = useCallback(() => {
+        if (djAudioProducerIdRef.current) {
+            closeProducer(djAudioProducerIdRef.current);
+            djAudioProducerIdRef.current = null;
+        }
+        stopDjAudio();
+    }, [closeProducer, stopDjAudio]);
+
+    useEffect(() => {
+        if (!isJoined) {
+            djAudioProducerIdRef.current = null;
+            stopDjAudio();
+        }
+    }, [isJoined, stopDjAudio]);
 
     /**
      * Ekran Paylaşımı Başlat
@@ -1187,7 +1256,7 @@ function App() {
     const handleMicChange = useCallback(async (deviceId: string) => {
         const newTrack = await changeAudioInput(deviceId);
         if (newTrack && isJoined) {
-            const audioProducer = producers.find(p => p.kind === 'audio' && !p.producer.appData?.isScreen);
+            const audioProducer = producers.find(p => p.kind === 'audio' && !p.producer.appData?.isScreen && !p.producer.appData?.isDjMusic);
             if (audioProducer && audioProducer.producer.track !== newTrack) {
                 await replaceTrack(audioProducer.id, newTrack);
             }
@@ -1252,6 +1321,25 @@ function App() {
                                         request={request}
                                         isDeafened={isDeafened}
                                         speakerId={activeSpeakerId}
+                                        onMusicVolumeChange={handleMusicVolumeChange}
+                                        isDjActive={isDjActive}
+                                        activeDjApp={activeDjApp}
+                                        availableDjApps={availableDjApps}
+                                        isLoadingDjApps={isLoadingDjApps}
+                                        djError={djError}
+                                        remoteDjPeers={consumers
+                                            .filter(c => c.kind === 'audio' && c.appData?.isDjMusic)
+                                            .map(c => {
+                                                const peer = peers.find(p => p.id === c.peerId);
+                                                return {
+                                                    id: c.peerId,
+                                                    username: peer?.username || 'Kullanıcı',
+                                                    appTitle: c.appData?.djAppTitle,
+                                                };
+                                            })}
+                                        onRefreshDjApps={refreshDjApps}
+                                        onStartDj={handleStartDj}
+                                        onStopDj={handleStopDj}
                                     />
                                 ) : (
                                     <button
@@ -1981,7 +2069,7 @@ function App() {
 
                                 {/* Audio Elements for Remote Streams (GÖRÜNMEZ AMA SES VERİR) */}
                                 {/* Normal kullanıcı sesleri */}
-                                {consumers.filter(c => c.kind === 'audio' && !c.appData?.isBot && !c.appData?.isScreen).map(consumer => (
+                                {consumers.filter(c => c.kind === 'audio' && !c.appData?.isBot && !c.appData?.isScreen && !c.appData?.isDjMusic).map(consumer => (
                                     <AudioPlayer
                                         key={consumer.id}
                                         stream={consumer.stream}
@@ -1997,6 +2085,16 @@ function App() {
                                         stream={consumer.stream}
                                         muted={isDeafened || isStreamMuted || streamVolume === 0}
                                         volume={Math.min(100, Math.round((streamVolume * speakerVolume) / 100))}
+                                        speakerId={activeSpeakerId}
+                                    />
+                                ))}
+                                {/* DJ Modu uygulama sesleri (Müzik Botu ses slider'ı ile senkron) */}
+                                {consumers.filter(c => c.kind === 'audio' && !c.appData?.isBot && c.appData?.isDjMusic).map(consumer => (
+                                    <AudioPlayer
+                                        key={consumer.id}
+                                        stream={consumer.stream}
+                                        muted={isDeafened || musicBotMuted || musicBotVolume === 0}
+                                        volume={Math.min(100, Math.round((musicBotVolume * speakerVolume) / 100))}
                                         speakerId={activeSpeakerId}
                                     />
                                 ))}
@@ -2196,7 +2294,7 @@ function RemoteVideoGridItem({
     showStatusIcons?: boolean;
 }) {
     const videoConsumer = consumers.find(c => c.peerId === peer.id && c.kind === 'video' && (!excludeScreen || !c.appData?.isScreen));
-    const audioConsumer = consumers.find(c => c.peerId === peer.id && c.kind === 'audio' && !c.appData?.isScreen);
+    const audioConsumer = consumers.find(c => c.peerId === peer.id && c.kind === 'audio' && !c.appData?.isScreen && !c.appData?.isDjMusic);
     const hasVideo = !!videoConsumer;
 
     const rawIsSpeaking = useAudioLevel(audioConsumer?.stream || null);
@@ -2268,7 +2366,7 @@ function SidebarPeer({
 }) {
     const peerConsumers = consumers.filter(c => c.peerId === peer.id);
     const hasVideo = peerConsumers.some(c => c.kind === 'video' && !c.appData?.isScreen);
-    const audioConsumer = peerConsumers.find(c => c.kind === 'audio' && !c.appData?.isScreen);
+    const audioConsumer = peerConsumers.find(c => c.kind === 'audio' && !c.appData?.isScreen && !c.appData?.isDjMusic);
 
     const rawIsSpeaking = useAudioLevel(audioConsumer?.stream || null);
     const isSpeaking = rawIsSpeaking && !peer.isMicMuted;

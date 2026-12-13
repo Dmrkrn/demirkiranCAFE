@@ -32,6 +32,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
 
     /**
+     * Windows WASAPI Process-Included Audio Loopback (DJ Modu)
+     */
+    listAudioApps: () => ipcRenderer.invoke('list-audio-apps'),
+    startDjLoopback: (targetPid) => ipcRenderer.invoke('start-dj-loopback', targetPid),
+    stopDjLoopback: () => ipcRenderer.invoke('stop-dj-loopback'),
+    onDjLoopbackAudio: (callback) => {
+        const listener = (_event, chunk) => callback(chunk);
+        ipcRenderer.on('dj-loopback-audio', listener);
+        return () => ipcRenderer.removeListener('dj-loopback-audio', listener);
+    },
+    onDjLoopbackEnded: (callback) => {
+        const listener = (_event, info) => callback(info);
+        ipcRenderer.on('dj-loopback-ended', listener);
+        return () => ipcRenderer.removeListener('dj-loopback-ended', listener);
+    },
+
+    /**
      * Uygulama platform bilgisi
      */
     platform: process.platform,

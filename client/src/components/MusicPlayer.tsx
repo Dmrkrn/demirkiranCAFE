@@ -16,11 +16,27 @@ import {
 } from './Icons';
 import './MusicPlayer.css';
 
+interface RemoteDjPeer {
+    id: string;
+    username: string;
+    appTitle?: string;
+}
+
 interface MusicPlayerProps {
     socket: any;
     request: <T, R>(event: string, data?: T) => Promise<R>;
     isDeafened?: boolean;
     speakerId?: string;
+    onMusicVolumeChange?: (volume: number, isMuted: boolean) => void;
+    isDjActive?: boolean;
+    activeDjApp?: { pid: number; processName: string; title: string; active: boolean; hasAudioSession: boolean } | null;
+    availableDjApps?: { pid: number; processName: string; title: string; active: boolean; hasAudioSession: boolean }[];
+    isLoadingDjApps?: boolean;
+    djError?: string | null;
+    remoteDjPeers?: RemoteDjPeer[];
+    onRefreshDjApps?: () => void;
+    onStartDj?: (app: { pid: number; processName: string; title: string; active: boolean; hasAudioSession: boolean }) => void;
+    onStopDj?: () => void;
 }
 
 interface NowPlaying {
@@ -30,6 +46,7 @@ interface NowPlaying {
     requestedBy: string;
     startedAt: number;
     streamUrl?: string;
+    alternativeUrls?: string[];
 }
 
 interface QueueItem {
@@ -40,15 +57,44 @@ interface QueueItem {
     streamUrl?: string;
 }
 
+function DjHeadphonesIcon({ size = 14 }: { size?: number }) {
+    return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
+            <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" />
+        </svg>
+    );
+}
+
+function DjRefreshIcon({ size = 14 }: { size?: number }) {
+    return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="23 4 23 10 17 10" />
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+        </svg>
+    );
+}
+
+function isSoundCloudUrl(url: string): boolean {
+    try {
+        const u = new URL(url.trim());
+        const host = u.hostname.replace(/^www\./, '').toLowerCase();
+        return host === 'soundcloud.com' || host === 'on.soundcloud.com' || host === 'm.soundcloud.com';
+    } catch {
+        return false;
+    }
+}
+
 function extractVideoId(url: string): string | null {
     try {
         const u = new URL(url);
         if (u.hostname.includes('youtu.be')) {
-            return u.pathname.slice(1).split('/')[0];
+            return u.pathname.slice(1).split('/')[0] || null;
         }
-        if (u.hostname.includes('youtube.com')) {
-            if (u.pathname.startsWith('/embed/')) {
-                return u.pathname.split('/embed/')[1]?.split('?')[0] || null;
+        if (u.hostname.includes('youtube.com') || u.hostname.includes('youtube-nocookie.com')) {
+            const embedMatch = u.pathname.match(/^\/(?:embed|shorts|live)\/([a-zA-Z0-9_-]{11})/);
+            if (embedMatch) {
+                return embedMatch[1];
             }
             return u.searchParams.get('v');
         }
@@ -57,7 +103,20 @@ function extractVideoId(url: string): string | null {
 }
 
 export function MusicPlayer({
-    socket, request, isDeafened = false, speakerId,
+    socket,
+    request,
+    isDeafened = false,
+    speakerId,
+    onMusicVolumeChange,
+    isDjActive = false,
+    activeDjApp = null,
+    availableDjApps = [],
+    isLoadingDjApps = false,
+    djError = null,
+    remoteDjPeers = [],
+    onRefreshDjApps,
+    onStartDj,
+    onStopDj,
 }: MusicPlayerProps) {
     const [nowPlaying, setNowPlaying] = useState<NowPlaying | null>(null);
     const [queue, setQueue] = useState<QueueItem[]>([]);
@@ -76,6 +135,8 @@ export function MusicPlayer({
     const [isLoading, setIsLoading] = useState(false);
     const [statusMessage, setStatusMessage] = useState('');
     const [useIframeFallback, setUseIframeFallback] = useState(false);
+    const [altUrlIndex, setAltUrlIndex] = useState<number>(-1);
+    const [selectedDjPid, setSelectedDjPid] = useState<number | ''>('');
 
     // Sürükleme (drag) state'leri
     const [panelPos, setPanelPos] = useState({ x: 200, y: 150 });
@@ -87,6 +148,8 @@ export function MusicPlayer({
     const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 
     const ytPlayerRef = useRef<any>(null);
+    const scWidgetRef = useRef<any>(null);
+    const scIframeRef = useRef<HTMLIFrameElement | null>(null);
     const totalPausedDurationRef = useRef<number>(0);
 
     // ========================
@@ -125,26 +188,69 @@ export function MusicPlayer({
     // ========================
     const audioRef = useRef<HTMLAudioElement | null>(null);
 
-    // YouTube IFrame script'ini yükle
+    // YouTube IFrame & SoundCloud Widget API script'lerini yükle
     useEffect(() => {
-        if ((window as any).YT) return;
-        const tag = document.createElement('script');
-        tag.src = 'https://www.youtube.com/iframe_api';
-        document.head.appendChild(tag);
+        if (!(window as any).YT) {
+            const tag = document.createElement('script');
+            tag.src = 'https://www.youtube.com/iframe_api';
+            document.head.appendChild(tag);
+        }
+        if (!(window as any).SC?.Widget && !document.getElementById('sc-widget-api-script')) {
+            const scTag = document.createElement('script');
+            scTag.id = 'sc-widget-api-script';
+            scTag.src = 'https://w.soundcloud.com/player/api.js';
+            document.head.appendChild(scTag);
+        }
     }, []);
 
-    // Şarkı değiştiğinde fallback state'ini sıfırla
+    // Panel açıldığında DJ uygulama listesini tazele
+    useEffect(() => {
+        if (isPanelOpen) {
+            onRefreshDjApps?.();
+        }
+    }, [isPanelOpen, onRefreshDjApps]);
+
+    // Uygulama listesi güncellendiğinde geçerli bir varsayılan seçili uygulama tut
+    useEffect(() => {
+        if (availableDjApps.length === 0) {
+            setSelectedDjPid('');
+            return;
+        }
+        const stillExists = availableDjApps.some((a) => a.pid === selectedDjPid);
+        if (!stillExists) {
+            setSelectedDjPid(availableDjApps[0].pid);
+        }
+    }, [availableDjApps, selectedDjPid]);
+
+    // Şarkı değiştiğinde fallback ve alternatif indeksini sıfırla
     useEffect(() => {
         setUseIframeFallback(false);
+        setAltUrlIndex(-1);
     }, [nowPlaying?.url]);
 
     // Şarkı değiştiğinde oynatıcıları güncelle
     useEffect(() => {
-        if (!nowPlaying) {
-            // İkisi de kapatılsın
+        const stopAllPlayers = () => {
             if (ytPlayerRef.current) {
                 try { ytPlayerRef.current.destroy(); } catch { }
                 ytPlayerRef.current = null;
+            }
+            if (scWidgetRef.current) {
+                try {
+                    const SC = (window as any).SC;
+                    if (SC?.Widget?.Events) {
+                        scWidgetRef.current.unbind(SC.Widget.Events.READY);
+                        scWidgetRef.current.unbind(SC.Widget.Events.PLAY);
+                        scWidgetRef.current.unbind(SC.Widget.Events.PAUSE);
+                        scWidgetRef.current.unbind(SC.Widget.Events.FINISH);
+                        scWidgetRef.current.unbind(SC.Widget.Events.ERROR);
+                    }
+                    scWidgetRef.current.pause?.();
+                } catch { }
+                scWidgetRef.current = null;
+            }
+            if (scIframeRef.current && scIframeRef.current.src !== 'about:blank') {
+                scIframeRef.current.src = 'about:blank';
             }
             if (audioRef.current) {
                 // Şarkı bittiğinde src temizlendiği için "akış kesildi" (onerror) tetiklenmemeli
@@ -153,44 +259,134 @@ export function MusicPlayer({
                 audioRef.current.pause();
                 audioRef.current.src = '';
             }
+        };
+
+        if (!nowPlaying) {
+            stopAllPlayers();
             setIsPlaying(false);
             return;
         }
 
-        // 1. Yeni Yöntem: Arka kapıdan gelen direkt HTML5 Ses akışı (Piped API vb.)
-        if (nowPlaying.streamUrl && !useIframeFallback) {
+        const activePlaybackUrl =
+            altUrlIndex >= 0 && nowPlaying.alternativeUrls && nowPlaying.alternativeUrls[altUrlIndex]
+                ? nowPlaying.alternativeUrls[altUrlIndex]
+                : nowPlaying.url;
+
+        // 0. SoundCloud Widget API Modu
+        if (isSoundCloudUrl(activePlaybackUrl)) {
+            if (ytPlayerRef.current) {
+                try { ytPlayerRef.current.destroy(); } catch { }
+                ytPlayerRef.current = null;
+            }
+            if (audioRef.current) {
+                audioRef.current.onerror = null;
+                audioRef.current.pause();
+                audioRef.current.src = '';
+            }
+
+            let cancelled = false;
+            const setupScWidget = () => {
+                if (cancelled || !scIframeRef.current) return;
+                const SC = (window as any).SC;
+                if (!SC?.Widget) return;
+
+                const embedSrc = `https://w.soundcloud.com/player/?url=${encodeURIComponent(activePlaybackUrl)}&auto_play=true&buying=false&liking=false&download=false&sharing=false&show_artwork=false&show_comments=false&show_playcount=false&show_user=false`;
+                scIframeRef.current.src = embedSrc;
+
+                const widget = SC.Widget(scIframeRef.current);
+                scWidgetRef.current = widget;
+
+                widget.bind(SC.Widget.Events.READY, () => {
+                    if (cancelled) return;
+                    const mutedNow = localMuted || isDeafened || localVolume === 0;
+                    widget.setVolume(mutedNow ? 0 : localVolume);
+                    if (nowPlaying.startedAt) {
+                        const elapsedMs = Date.now() - nowPlaying.startedAt - totalPausedDurationRef.current;
+                        if (elapsedMs > 2500) {
+                            widget.seekTo(elapsedMs);
+                        }
+                    }
+                    widget.play();
+                });
+                widget.bind(SC.Widget.Events.PLAY, () => {
+                    if (!cancelled) setIsPlaying(true);
+                });
+                widget.bind(SC.Widget.Events.PAUSE, () => {
+                    if (!cancelled) setIsPlaying(false);
+                });
+                widget.bind(SC.Widget.Events.FINISH, () => {
+                    if (!cancelled && socket && nowPlaying?.url) {
+                        socket.emit('music-ended', { url: nowPlaying.url });
+                    }
+                });
+                widget.bind(SC.Widget.Events.ERROR, () => {
+                    if (!cancelled) {
+                        setStatusMessage('⚠️ SoundCloud parçası çalınamadı, atlamak için "⏭" tuşuna basın.');
+                        setTimeout(() => setStatusMessage(''), 5000);
+                    }
+                });
+            };
+
+            if ((window as any).SC?.Widget) {
+                setupScWidget();
+            } else {
+                const scScript = document.getElementById('sc-widget-api-script');
+                scScript?.addEventListener('load', setupScWidget, { once: true });
+            }
+
+            return () => {
+                cancelled = true;
+            };
+        }
+
+        // SoundCloud değilse SC iframe'i sıfırla
+        if (scWidgetRef.current || (scIframeRef.current && scIframeRef.current.src !== 'about:blank')) {
+            if (scIframeRef.current) scIframeRef.current.src = 'about:blank';
+            scWidgetRef.current = null;
+        }
+
+        // 1. HTML5 Audio Proxy Modu (Yalnızca asıl URL deneniyorken ve streamUrl varsa)
+        if (altUrlIndex < 0 && nowPlaying.streamUrl && !useIframeFallback) {
             // IFrame varsa yok et
             if (ytPlayerRef.current) {
                 try { ytPlayerRef.current.destroy(); } catch { }
                 ytPlayerRef.current = null;
             }
 
-            // Backend Proxy URL'sini oluştur (IP Kilitlenmelerini Atlamak İçin)
+            // Backend Proxy URL'sini oluştur
             const serverUrl = socket?.io?.uri || 'https://cafe.cagridemirkiran.com';
             const proxyStreamUrl = `${serverUrl}/music/stream?url=${encodeURIComponent(nowPlaying.streamUrl)}`;
 
-            // HTML5 Audio ayarla
             if (!audioRef.current) {
                 audioRef.current = new Audio();
             }
 
-            // Eğer URL aynı değilse yükle (Aynı şarkı devam ederken play() atmaması için)
-            if (audioRef.current.src !== proxyStreamUrl) {
-                audioRef.current.onerror = null;
-                audioRef.current.src = proxyStreamUrl;
+            const audio = audioRef.current;
+            const isNewSrc = audio.src !== proxyStreamUrl;
+            if (isNewSrc) {
+                audio.onerror = null;
+                audio.src = proxyStreamUrl;
             }
 
-            const audio = audioRef.current;
             audio.crossOrigin = "anonymous";
             audio.volume = localMuted || isDeafened ? 0 : localVolume / 100;
             if (speakerId && speakerId !== 'default' && (audio as any).setSinkId) {
                 (audio as any).setSinkId(speakerId).catch(() => {});
             }
 
-            // Senkronizasyon (İleri sarma)
-            if (nowPlaying.startedAt) {
+            const applySeek = () => {
+                if (!nowPlaying.startedAt) return;
                 const elapsed = (Date.now() - nowPlaying.startedAt - totalPausedDurationRef.current) / 1000;
-                if (elapsed > 2) audio.currentTime = elapsed;
+                if (elapsed > 2) {
+                    const maxDur = Number.isFinite(audio.duration) && audio.duration > 2 ? audio.duration - 1 : elapsed;
+                    audio.currentTime = Math.min(elapsed, maxDur);
+                }
+            };
+
+            if (audio.readyState >= 1) {
+                applySeek();
+            } else {
+                audio.addEventListener('loadedmetadata', applySeek, { once: true });
             }
 
             audio.onended = () => {
@@ -199,14 +395,10 @@ export function MusicPlayer({
             audio.onplay = () => setIsPlaying(true);
             audio.onpause = () => setIsPlaying(false);
             audio.onerror = (e) => {
-                // Şarkı boşaltılırken oluşan hataları yoksay
                 if (!audio.src || audio.src === window.location.href) return;
-
                 console.error("HTML5 Audio Error fallback to IFrame", e);
-                // HTML5 oynayamazsa veya stream patlarsa fallback olarak IFrame'i tetikle
                 setStatusMessage('⚠️ Ses akışı kesildi, IFrame\'e geçiliyor...');
                 setTimeout(() => setStatusMessage(''), 3000);
-                // IFrame kurmayı dene
                 setUseIframeFallback(true);
             };
 
@@ -214,7 +406,6 @@ export function MusicPlayer({
             if (playPromise !== undefined) {
                 playPromise.catch(err => {
                     if (err.name === 'AbortError') {
-                        // Şarkı hızlı hızlı atlandığında veya geçişlerde gayet normal
                         console.debug('Audio play aborted due to change');
                     } else {
                         console.warn("Audio play blocked", err);
@@ -228,13 +419,14 @@ export function MusicPlayer({
             return;
         }
 
-        // 2. Fallback Eski Yöntem: YouTube IFrame Modu (Eğer streamUrl yoksa)
+        // 2. YouTube IFrame Modu
         if (audioRef.current) {
+            audioRef.current.onerror = null;
             audioRef.current.pause();
             audioRef.current.src = '';
         }
 
-        const videoId = extractVideoId(nowPlaying.url);
+        const videoId = extractVideoId(activePlaybackUrl);
         if (!videoId) return;
 
         const createPlayer = () => {
@@ -247,7 +439,7 @@ export function MusicPlayer({
                 height: '140',
                 width: '100%',
                 videoId: videoId,
-                host: 'https://www.youtube-nocookie.com', // Embed kısıtlamalarını atlamak için nocookie domain
+                host: 'https://www.youtube.com', // YouTube IFrame API kimlik/referer uyumluluğu için standart domain
                 playerVars: {
                     autoplay: 1, controls: 1, modestbranding: 1,
                     rel: 0, playsinline: 1, enablejsapi: 1,
@@ -260,7 +452,8 @@ export function MusicPlayer({
                         try {
                             const iframe = document.querySelector('#yt-music-player iframe, iframe#yt-music-player') as HTMLIFrameElement;
                             if (iframe) {
-                                iframe.setAttribute('allow', 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share');
+                                iframe.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture');
+                                iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
                             }
                         } catch { }
 
@@ -291,19 +484,29 @@ export function MusicPlayer({
                         const errorCode = event.data;
                         console.error('YouTube Player Error:', errorCode);
 
+                        // Telif/Gömme (100, 101, 150, 153) hatasında varsa sıradaki gömülebilir alternatifi dene
+                        const nextAltIdx = altUrlIndex + 1;
+                        if (
+                            (errorCode === 100 || errorCode === 101 || errorCode === 150 || errorCode === 153) &&
+                            nowPlaying?.alternativeUrls &&
+                            nextAltIdx < nowPlaying.alternativeUrls.length
+                        ) {
+                            setStatusMessage('🔄 Gömme kısıtlı sürüm atlandı, alternatif sürüm deneniyor...');
+                            setAltUrlIndex(nextAltIdx);
+                            return;
+                        }
+
                         // Kullanıcıya neden atlandığını göster
                         const errorMessages: Record<number, string> = {
                             2: '❌ Geçersiz video ID\'si',
                             5: '❌ HTML5 oynatıcı hatası',
                             100: '❌ Bu video bulunamadı veya kaldırılmış',
-                            101: '⚠️ Şarkı IFrame\'de çalınamıyor (Telif), atlamak için "⏭" tuşuna basın.',
-                            150: '⚠️ Şarkı IFrame\'de çalınamıyor (Telif), atlamak için "⏭" tuşuna basın.',
+                            101: '⚠️ Video sahibi gömmeye izin vermiyor, atlamak için "⏭" tuşuna basın.',
+                            150: '⚠️ Video sahibi gömmeye izin vermiyor, atlamak için "⏭" tuşuna basın.',
+                            153: '⚠️ YouTube oynatıcı kimlik hatası, atlamak için "⏭" tuşuna basın.',
                         };
                         setStatusMessage(errorMessages[errorCode] || `❌ YouTube Hatası: ${errorCode}`);
                         setTimeout(() => setStatusMessage(''), 5000);
-
-                        // NOT: Manuel olarak atlamaları tercih ederiz. global skipten kaçınmak için.
-                        // handleSkip(); 
                     },
                 },
             });
@@ -314,7 +517,7 @@ export function MusicPlayer({
         } else {
             (window as any).onYouTubeIframeAPIReady = createPlayer;
         }
-    }, [nowPlaying?.url, nowPlaying?.streamUrl, nowPlaying?.startedAt, useIframeFallback]);
+    }, [nowPlaying?.url, nowPlaying?.streamUrl, nowPlaying?.startedAt, useIframeFallback, altUrlIndex]);
 
     // Ses seviyesi ve mute kontrolü
     useEffect(() => {
@@ -322,6 +525,7 @@ export function MusicPlayer({
 
         // Save local setting to persist
         localStorage.setItem('musicBotVolume', localVolume.toString());
+        onMusicVolumeChange?.(localVolume, isMuted);
 
         // IFrame Volume
         if (ytPlayerRef.current && typeof ytPlayerRef.current.setVolume === 'function') {
@@ -333,11 +537,18 @@ export function MusicPlayer({
             }
         }
 
+        // SoundCloud Widget Volume
+        if (scWidgetRef.current && typeof scWidgetRef.current.setVolume === 'function') {
+            try {
+                scWidgetRef.current.setVolume(isMuted ? 0 : localVolume);
+            } catch { }
+        }
+
         // HTML5 Audio Volume
         if (audioRef.current) {
             audioRef.current.volume = isMuted ? 0 : localVolume / 100;
         }
-    }, [localVolume, localMuted, isDeafened]);
+    }, [localVolume, localMuted, isDeafened, onMusicVolumeChange]);
 
     // Seçili hoparlör değiştiğinde müzik sesini yönlendir
     useEffect(() => {
@@ -364,6 +575,17 @@ export function MusicPlayer({
                         ytPlayerRef.current.playVideo();
                     } else if (!shouldPlay && data.nowPlaying && typeof ytPlayerRef.current.pauseVideo === 'function') {
                         ytPlayerRef.current.pauseVideo();
+                    }
+                } catch { }
+            }
+
+            // SoundCloud Sync
+            if (scWidgetRef.current) {
+                try {
+                    if (shouldPlay && typeof scWidgetRef.current.play === 'function') {
+                        scWidgetRef.current.play();
+                    } else if (!shouldPlay && data.nowPlaying && typeof scWidgetRef.current.pause === 'function') {
+                        scWidgetRef.current.pause();
                     }
                 } catch { }
             }
@@ -464,6 +686,16 @@ export function MusicPlayer({
                 if (isPlaying) { ytPlayerRef.current.pauseVideo(); } else { ytPlayerRef.current.playVideo(); }
             } catch { }
         }
+        if (scWidgetRef.current) {
+            try {
+                if (isPlaying) { scWidgetRef.current.pause(); } else { scWidgetRef.current.play(); }
+            } catch { }
+        }
+        if (audioRef.current && audioRef.current.src) {
+            try {
+                if (isPlaying) { audioRef.current.pause(); } else { audioRef.current.play().catch(() => { }); }
+            } catch { }
+        }
         await request<any, any>('music-pause');
         setIsPlaying(!isPlaying);
     }, [isPlaying, nowPlaying, request]);
@@ -475,24 +707,36 @@ export function MusicPlayer({
         ? (nowPlaying.thumbnail || (extractVideoId(nowPlaying.url) ? `https://i.ytimg.com/vi/${extractVideoId(nowPlaying.url)}/hqdefault.jpg` : ''))
         : '';
 
+    const hasDjStream = isDjActive || remoteDjPeers.length > 0;
+    const hasAnyAudio = !!nowPlaying || hasDjStream;
+    const sidebarSubText = nowPlaying
+        ? nowPlaying.title
+        : isDjActive
+            ? `🎧 DJ: ${activeDjApp?.title || 'Uygulama'}`
+            : remoteDjPeers.length > 0
+                ? `🎧 ${remoteDjPeers[0].username} (DJ)`
+                : '';
+    const isDesktopWin = typeof window !== 'undefined' && window.electronAPI?.platform === 'win32';
+    const selectedDjApp = availableDjApps.find((a) => a.pid === selectedDjPid) || availableDjApps[0] || null;
+
     return (
         <>
             {/* Sidebar Butonu */}
             <button
                 type="button"
-                className={`nav-item music-nav-btn ${isPanelOpen ? 'active' : ''} ${nowPlaying ? 'has-music' : ''}`}
+                className={`nav-item music-nav-btn ${isPanelOpen ? 'active' : ''} ${hasAnyAudio ? 'has-music' : ''}`}
                 onClick={() => setIsPanelOpen(!isPanelOpen)}
-                title={nowPlaying ? `${nowPlaying.title} (${nowPlaying.requestedBy})` : 'Müzik Botu'}
+                title={sidebarSubText || 'Müzik Botu'}
             >
                 <span className="nav-icon-box">
                     <MusicIcon size={16} />
                 </span>
                 <span className="music-nav-text">
                     <span className="music-nav-label">Müzik Botu</span>
-                    {nowPlaying && <span className="music-nav-sub">{nowPlaying.title}</span>}
+                    {sidebarSubText && <span className="music-nav-sub">{sidebarSubText}</span>}
                 </span>
-                {nowPlaying && (
-                    <span className={`music-eq ${isPlaying ? 'playing' : 'paused'}`} aria-hidden="true">
+                {hasAnyAudio && (
+                    <span className={`music-eq ${isPlaying || hasDjStream ? 'playing' : 'paused'}`} aria-hidden="true">
                         <i />
                         <i />
                         <i />
@@ -500,9 +744,21 @@ export function MusicPlayer({
                 )}
             </button>
 
-            {/* YouTube Player - HER ZAMAN DOM'da, asla unmount edilmez */}
+            {/* YouTube & SoundCloud Player - HER ZAMAN DOM'da, asla unmount edilmez */}
             <div style={{ position: 'fixed', top: '-9999px', left: '-9999px', width: '1px', height: '1px', overflow: 'hidden', pointerEvents: 'none' }}>
                 <div id="yt-music-player"></div>
+                <iframe
+                    ref={scIframeRef}
+                    id="sc-music-player"
+                    title="SoundCloud Player"
+                    width="100%"
+                    height="120"
+                    scrolling="no"
+                    frameBorder="no"
+                    allow="autoplay"
+                    referrerPolicy="strict-origin-when-cross-origin"
+                    src="about:blank"
+                />
             </div>
 
             {/* Sürüklenebilir Stüdyo Panel */}
@@ -733,6 +989,102 @@ export function MusicPlayer({
                             </div>
                         </div>
                     )}
+
+                    {/* DJ Modu Alt Paneli (Yalnızca seçili uygulama sesini odaya ver) */}
+                    <div className="dj-panel-section">
+                        <div className="dj-panel-header">
+                            <div className="dj-panel-title-wrap">
+                                <DjHeadphonesIcon size={14} />
+                                <span>DJ Modu · Uygulama Sesi</span>
+                            </div>
+                            {isDjActive ? (
+                                <span className="dj-live-pill">YAYINDA</span>
+                            ) : remoteDjPeers.length > 0 ? (
+                                <span className="dj-live-pill">{remoteDjPeers.length} DJ AKTİF</span>
+                            ) : null}
+                        </div>
+
+                        {remoteDjPeers.length > 0 && (
+                            <div className="dj-remote-list">
+                                {remoteDjPeers.map((peer) => (
+                                    <div key={peer.id} className="dj-remote-pill" title={`${peer.username}${peer.appTitle ? ' — ' + peer.appTitle : ''}`}>
+                                        <span>🎧</span>
+                                        <span>
+                                            <strong>{peer.username}</strong>
+                                            {peer.appTitle ? ` · ${peer.appTitle}` : ' müzik paylaşıyor'}
+                                        </span>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+
+                        {isDesktopWin ? (
+                            isDjActive ? (
+                                <div className="dj-active-banner">
+                                    <div className="dj-active-info" title={activeDjApp?.title || 'Uygulama'}>
+                                        <span className="dj-active-dot" />
+                                        <span className="dj-active-name">
+                                            <strong>{activeDjApp?.title || 'Uygulama'}</strong> paylaşılıyor
+                                        </span>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        className="dj-action-btn stop"
+                                        onClick={() => onStopDj?.()}
+                                    >
+                                        <StopIcon size={12} />
+                                        <span>Durdur</span>
+                                    </button>
+                                </div>
+                            ) : (
+                                <div className="dj-controls-row">
+                                    <select
+                                        className="dj-app-select"
+                                        value={selectedDjApp?.pid || ''}
+                                        onChange={(e) => setSelectedDjPid(Number(e.target.value) || '')}
+                                        disabled={isLoadingDjApps || availableDjApps.length === 0}
+                                        title={selectedDjApp ? `${selectedDjApp.title} (${selectedDjApp.processName})` : 'Ses uygulaması seç'}
+                                    >
+                                        {availableDjApps.length === 0 ? (
+                                            <option value="">
+                                                {isLoadingDjApps ? 'Uygulamalar taranıyor...' : 'Ses çalan uygulama bulunamadı'}
+                                            </option>
+                                        ) : (
+                                            availableDjApps.map((app) => (
+                                                <option key={app.pid} value={app.pid}>
+                                                    {app.active ? '● ' : ''}{app.title}
+                                                </option>
+                                            ))
+                                        )}
+                                    </select>
+                                    <button
+                                        type="button"
+                                        className={`dj-refresh-btn ${isLoadingDjApps ? 'spinning' : ''}`}
+                                        onClick={() => onRefreshDjApps?.()}
+                                        disabled={isLoadingDjApps}
+                                        title="Açık Uygulamaları Yenile"
+                                    >
+                                        <DjRefreshIcon size={13} />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="dj-action-btn"
+                                        disabled={!selectedDjApp || isLoadingDjApps}
+                                        onClick={() => selectedDjApp && onStartDj?.(selectedDjApp)}
+                                        title="Seçili uygulamanın sesini yüksek kalite stereo olarak odaya ver"
+                                    >
+                                        <span>DJ Başlat</span>
+                                    </button>
+                                </div>
+                            )
+                        ) : (
+                            <div className="dj-hint-muted">
+                                DJ uygulaması paylaşımı yalnızca Windows masaüstü uygulamasında desteklenir.
+                            </div>
+                        )}
+
+                        {djError && <div className="dj-hint-error">⚠️ {djError}</div>}
+                    </div>
                 </div>,
                 document.body
             )}

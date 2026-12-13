@@ -11,6 +11,7 @@ export interface QueueItem {
     duration?: string;
     requestedBy: string;
     streamUrl?: string; // Piped API üzerinden çekilen ham ses (MP3/M4A) dosyası
+    alternativeUrls?: string[]; // Gömme/telif hatasında otomatik denenecek alternatif sürüm URL'leri
 }
 
 export interface NowPlaying extends QueueItem {
@@ -118,22 +119,170 @@ export class MusicBotService {
     /**
      * Fetch video info and raw Audio Stream URL via Piped API
      */
-    private async getVideoInfo(url: string, disableStreamFetch = false): Promise<{ title: string; duration?: string; thumbnail?: string; exactUrl: string; streamUrl?: string; videoId?: string }> {
+    private extractYouTubeVideoId(rawUrl: string): string {
         try {
-            let searchQuery = url;
-            let extractedVideoId = '';
+            const u = new URL(rawUrl.trim());
+            const host = u.hostname.replace(/^www\./, '').toLowerCase();
+            if (host === 'youtu.be') {
+                const seg = u.pathname.replace(/^\/+/, '').split('/')[0];
+                return /^[a-zA-Z0-9_-]{11}$/.test(seg) ? seg : '';
+            }
+            if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com' || host === 'youtube-nocookie.com') {
+                const v = u.searchParams.get('v');
+                if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
+                const match = u.pathname.match(/^\/(?:shorts|embed|live)\/([a-zA-Z0-9_-]{11})/);
+                if (match) return match[1];
+            }
+        } catch {
+            const fallback = rawUrl.match(/(?:youtube\.com\/watch\?[^#\s]*v=|youtu\.be\/|youtube\.com\/shorts\/|music\.youtube\.com\/watch\?[^#\s]*v=)([a-zA-Z0-9_-]{11})/);
+            if (fallback) return fallback[1];
+        }
+        return '';
+    }
 
-            // Handle YouTube URLs cleanly
-            if (url.includes('youtube.com/watch') || url.includes('youtu.be/')) {
-                const urlObj = new URL(url);
-                extractedVideoId = urlObj.searchParams.get('v') || urlObj.pathname.replace('/', '');
-                if (extractedVideoId) {
-                    searchQuery = extractedVideoId;
-                }
+    private isSoundCloudUrl(rawUrl: string): boolean {
+        try {
+            const u = new URL(rawUrl.trim());
+            const host = u.hostname.replace(/^www\./, '').toLowerCase();
+            return host === 'soundcloud.com' || host === 'on.soundcloud.com' || host === 'm.soundcloud.com';
+        } catch {
+            return false;
+        }
+    }
+
+    private async fetchYouTubeOEmbed(videoId: string): Promise<{ embeddable: boolean; title?: string; author?: string; thumbnailUrl?: string }> {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2500);
+        try {
+            const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
+            const res = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(watchUrl)}&format=json`, {
+                signal: controller.signal,
+            });
+            if (!res.ok) {
+                return { embeddable: false };
+            }
+            const data: any = await res.json();
+            return {
+                embeddable: true,
+                title: data?.title,
+                author: data?.author_name,
+                thumbnailUrl: data?.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+            };
+        } catch {
+            // Ağ hatası veya zaman aşımında gömülmeyi tamamen reddetmeyelim; oEmbed 401/403 dışındaki durumları iyimser geç
+            return { embeddable: true };
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    private async fetchSoundCloudOEmbed(rawUrl: string): Promise<{ title?: string; thumbnailUrl?: string } | null> {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3500);
+        try {
+            const res = await fetch(`https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(rawUrl.trim())}`, {
+                signal: controller.signal,
+            });
+            if (!res.ok) return null;
+            const data: any = await res.json();
+            return {
+                title: data?.title,
+                thumbnailUrl: data?.thumbnail_url,
+            };
+        } catch {
+            return null;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    private async getVideoInfo(url: string, disableStreamFetch = false): Promise<{ title: string; duration?: string; thumbnail?: string; exactUrl: string; streamUrl?: string; videoId?: string; alternativeUrls?: string[] }> {
+        try {
+            if (this.isSoundCloudUrl(url)) {
+                const scMeta = await this.fetchSoundCloudOEmbed(url);
+                const cleanUrl = url.trim().split('#')[0];
+                return {
+                    title: scMeta?.title || 'SoundCloud Parçası',
+                    thumbnail: scMeta?.thumbnailUrl,
+                    exactUrl: cleanUrl,
+                };
             }
 
-            // 1. YouTube Search for basic metadata
-            const result = await ytSearch(searchQuery);
+            let searchQuery = url.trim();
+            const extractedVideoId = this.extractYouTubeVideoId(url);
+            let alternativeUrls: string[] = [];
+            let directOEmbed: { embeddable: boolean; title?: string; author?: string; thumbnailUrl?: string } | null = null;
+
+            if (extractedVideoId) {
+                directOEmbed = await this.fetchYouTubeOEmbed(extractedVideoId);
+                searchQuery = directOEmbed.title || extractedVideoId;
+            }
+
+            // 1. YouTube Search for basic metadata / candidates
+            let result: any = null;
+            try {
+                result = await ytSearch(searchQuery);
+            } catch (searchErr) {
+                this.logger.warn(`⚠️ ytSearch uyarısı: ${searchErr}`);
+            }
+
+            if (extractedVideoId) {
+                const exactYtUrl = `https://www.youtube.com/watch?v=${extractedVideoId}`;
+                const list = result?.videos || [];
+                const exactItem = list.find((v: any) => v.videoId === extractedVideoId);
+
+                // Eğer direkt link gömülemiyorsa veya hata riski taşıyorsa aynı şarkı için Topic/Audio alternatifleri hazırla
+                if (directOEmbed?.title) {
+                    const altCandidates = list
+                        .filter((v: any) => v.videoId && v.videoId !== extractedVideoId)
+                        .slice(0, 4);
+                    const checks = await Promise.all(altCandidates.map((v: any) => this.fetchYouTubeOEmbed(v.videoId)));
+                    alternativeUrls = altCandidates
+                        .filter((_, idx) => checks[idx]?.embeddable)
+                        .slice(0, 3)
+                        .map((v: any) => `https://www.youtube.com/watch?v=${v.videoId}`);
+                }
+
+                const normalizedVideo = {
+                    videoId: extractedVideoId,
+                    url: exactYtUrl,
+                    title: directOEmbed?.title || exactItem?.title || 'YouTube Parçası',
+                    timestamp: exactItem?.timestamp,
+                    thumbnail: directOEmbed?.thumbnailUrl || exactItem?.thumbnail || `https://i.ytimg.com/vi/${extractedVideoId}/hqdefault.jpg`,
+                };
+                result = { ...(result || {}), videos: [normalizedVideo] };
+            } else if (result && Array.isArray(result.videos) && result.videos.length > 0) {
+                const topCandidates = result.videos.slice(0, 6);
+                const checks = await Promise.all(topCandidates.map((v: any) => this.fetchYouTubeOEmbed(v.videoId)));
+                const queryLower = searchQuery.toLowerCase();
+
+                const scored = topCandidates.map((v: any, idx: number) => {
+                    const titleLow = (v.title || '').toLowerCase();
+                    const authorLow = (v.author?.name || '').toLowerCase();
+                    const embeddable = checks[idx]?.embeddable !== false;
+                    let score = embeddable ? 100 : -100;
+                    if (authorLow.includes('- topic') || titleLow.includes('official audio') || titleLow.includes('(audio)') || titleLow.includes('lyrics')) {
+                        score += 15;
+                    }
+                    if (!queryLower.includes('live') && !queryLower.includes('konser') && (titleLow.includes('live') || titleLow.includes('concert'))) {
+                        score -= 10;
+                    }
+                    if (!queryLower.includes('cover') && titleLow.includes('cover')) {
+                        score -= 8;
+                    }
+                    score -= idx; // Eşitlikte YouTube üst sırasını koru
+                    return { v, embeddable, score };
+                });
+
+                scored.sort((a: any, b: any) => b.score - a.score);
+                const ordered = scored.map((s: any) => s.v);
+                alternativeUrls = scored
+                    .slice(1)
+                    .filter((s: any) => s.embeddable && s.v?.videoId)
+                    .slice(0, 3)
+                    .map((s: any) => `https://www.youtube.com/watch?v=${s.v.videoId}`);
+                result = { ...result, videos: [...ordered, ...result.videos.slice(6)] };
+            }
 
             if (result && result.videos.length > 0) {
                 const bestMatch = result.videos[0];
@@ -196,6 +345,7 @@ export class MusicBotService {
                     exactUrl: bestMatch.url,
                     streamUrl,
                     videoId,
+                    alternativeUrls: alternativeUrls.length > 0 ? alternativeUrls : undefined,
                 };
             }
         } catch (error: any) {
@@ -276,7 +426,8 @@ export class MusicBotService {
                 thumbnail: info.thumbnail,
                 duration: info.duration,
                 requestedBy,
-                streamUrl: info.streamUrl
+                streamUrl: info.streamUrl,
+                alternativeUrls: info.alternativeUrls,
             };
 
             this.queue.push(item);
