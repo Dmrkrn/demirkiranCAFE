@@ -1,6 +1,7 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Socket } from 'socket.io';
 import { ActivityRoomService } from '../shared/activity-room.service';
+import { GameHostTracker } from '../shared/game-host-tracker';
 import { GOLF_COURSES, GolfCourse } from './courses';
 import { simulateGolfShot } from './golf-physics';
 
@@ -29,6 +30,7 @@ interface GolfRoom {
     actingUserId: string | null;
     turnDeadline: number | null;
     viewers: Map<string, { socket: Socket; userId: string; displayName: string }>;
+    hostTracker: GameHostTracker;
     timer: NodeJS.Timeout | null;
 }
 
@@ -51,13 +53,6 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
         this.activityRoomService.registerLeaveListener((roomId, socketId, userId, isExplicitLeave) => {
             this.handleLeaveRoom(roomId, socketId, userId, isExplicitLeave);
         });
-        this.activityRoomService.registerHostChangeListener((roomId, hostUserId) => {
-            const r = this.rooms.get(roomId);
-            if (r) {
-                r.hostUserId = hostUserId;
-                this.emitState(r);
-            }
-        });
     }
 
     onModuleDestroy(): void {
@@ -73,7 +68,8 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
             r = {
                 roomId,
                 phase: 'lobby',
-                hostUserId: this.activityRoomService.getRoomHost(roomId)?.userId || null,
+                hostUserId: null,
+                hostTracker: new GameHostTracker(),
                 holeIndex: 0,
                 players: [],
                 actingUserId: null,
@@ -109,6 +105,14 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
             actingUserId: r.actingUserId,
             turnDeadline: r.turnDeadline,
         };
+    }
+
+    private refreshHost(r: GolfRoom): void {
+        const activeUserIds: string[] = [];
+        for (const v of r.viewers.values()) {
+            if (v.socket.connected) activeUserIds.push(v.userId);
+        }
+        r.hostUserId = r.hostTracker.syncWithActiveUserIds(activeUserIds);
     }
 
     private emitState(r: GolfRoom): void {
@@ -256,6 +260,8 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
         const { roomId, userId, displayName } = this.id(client, data);
         const r = this.getOrCreate(roomId);
         r.viewers.set(client.id, { socket: client, userId, displayName });
+        r.hostTracker.join(userId);
+        this.refreshHost(r);
 
         const existing = r.players.find((p) => p.userId === userId);
         if (existing) {
@@ -291,6 +297,7 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
             this.advanceTurn(r, userId);
         }
         if (!this.cleanupIfEmpty(roomId)) {
+            this.refreshHost(r);
             this.emitState(r);
             this.activityRoomService.notifyOverviewChanged(roomId);
         }
@@ -300,8 +307,7 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
     public startGame(client: Socket) {
         const { roomId, userId } = this.id(client);
         const r = this.getOrCreate(roomId);
-        const host = this.activityRoomService.getRoomHost(roomId);
-        if (host && host.userId !== userId) return { ok: false, error: 'Oyunu yalnızca oda sahibi başlatabilir.' };
+        if (r.hostUserId && r.hostUserId !== userId) return { ok: false, error: 'Oyunu yalnızca oyuna ilk giren oyun sahibi başlatabilir.' };
         if (r.players.length === 0) return { ok: false, error: 'En az 1 oyuncu gerekli.' };
         for (const p of r.players) {
             p.scores = [];
@@ -335,6 +341,7 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
             }
         }
         if (!this.cleanupIfEmpty(roomId)) {
+            this.refreshHost(r);
             this.emitState(r);
             this.activityRoomService.notifyOverviewChanged(roomId);
         }

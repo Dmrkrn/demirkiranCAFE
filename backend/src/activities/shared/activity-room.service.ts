@@ -150,7 +150,6 @@ export class ActivityRoomService {
     }
 
     public getRoomOverview(roomId: string): RoomOverviewPayload {
-        const host = this.getRoomHost(roomId);
         const activities = {} as Record<ActivityKey, ActivityStatusInfo>;
         for (const key of ALL_ACTIVITIES) {
             const provider = this.statusProviders.get(key);
@@ -158,10 +157,11 @@ export class ActivityRoomService {
                 ? provider(roomId)
                 : { active: false, participantCount: 0, phaseLabel: 'Hazır' };
         }
+        // Sahiplik artık sesli oda bazında değil, her oyunun kendi içinde (ilk giren kişi) tutulur.
         return {
             roomId,
-            hostUserId: host?.userId || null,
-            hostDisplayName: host?.displayName || null,
+            hostUserId: null,
+            hostDisplayName: null,
             activities,
         };
     }

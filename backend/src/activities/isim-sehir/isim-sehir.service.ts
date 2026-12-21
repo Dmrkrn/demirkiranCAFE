@@ -2,6 +2,7 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { randomInt } from 'crypto';
 import { Socket } from 'socket.io';
 import { ActivityRoomService } from '../shared/activity-room.service';
+import { GameHostTracker } from '../shared/game-host-tracker';
 import {
     ISIM_SEHIR_CATEGORIES,
     IsimSehirCategory,
@@ -62,6 +63,7 @@ interface IsimSehirRoom {
     players: Map<string, IsimSehirPlayer>;
     drafts: Map<string, Partial<Record<IsimSehirCategory, string>>>;
     viewers: Map<string, { socket: Socket; userId: string; displayName: string }>;
+    hostTracker: GameHostTracker;
     pendingVotes: PendingVoteItem[];
     lastRoundResults: RoundPlayerSummary[];
     timer: NodeJS.Timeout | null;
@@ -151,13 +153,6 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
         this.activityRoomService.registerLeaveListener((roomId, socketId, userId, isExplicitLeave) => {
             this.handleLeaveRoom(roomId, socketId, userId, isExplicitLeave);
         });
-        this.activityRoomService.registerHostChangeListener((roomId, hostUserId) => {
-            const room = this.rooms.get(roomId);
-            if (room) {
-                room.hostUserId = hostUserId;
-                this.emitState(room);
-            }
-        });
     }
 
     onModuleDestroy(): void {
@@ -173,7 +168,8 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
             r = {
                 roomId,
                 phase: 'lobby',
-                hostUserId: this.activityRoomService.getRoomHost(roomId)?.userId || null,
+                hostUserId: null,
+                hostTracker: new GameHostTracker(),
                 totalRounds: 5,
                 roundSeconds: 60,
                 currentRound: 0,
@@ -229,6 +225,14 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
         };
     }
 
+    private refreshHost(r: IsimSehirRoom): void {
+        const activeUserIds: string[] = [];
+        for (const v of r.viewers.values()) {
+            if (v.socket.connected) activeUserIds.push(v.userId);
+        }
+        r.hostUserId = r.hostTracker.syncWithActiveUserIds(activeUserIds);
+    }
+
     private emitState(r: IsimSehirRoom): void {
         for (const v of r.viewers.values()) {
             if (v.socket.connected) {
@@ -262,6 +266,8 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
         const { roomId, userId, displayName } = this.id(client, data);
         const r = this.getOrCreate(roomId);
         r.viewers.set(client.id, { socket: client, userId, displayName });
+        r.hostTracker.join(userId);
+        this.refreshHost(r);
 
         const existing = r.players.get(userId);
         if (existing) {
@@ -291,6 +297,7 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
         r.players.delete(userId);
         r.drafts.delete(userId);
         if (!this.cleanupIfEmpty(roomId)) {
+            this.refreshHost(r);
             this.emitState(r);
             this.activityRoomService.notifyOverviewChanged(roomId);
         }
@@ -313,9 +320,8 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
     public startGame(client: Socket) {
         const { roomId, userId } = this.id(client);
         const r = this.getOrCreate(roomId);
-        const host = this.activityRoomService.getRoomHost(roomId);
-        if (host && host.userId !== userId) {
-            return { ok: false, error: 'Oyunu yalnızca oda sahibi başlatabilir.' };
+        if (r.hostUserId && r.hostUserId !== userId) {
+            return { ok: false, error: 'Oyunu yalnızca oyuna ilk giren oyun sahibi başlatabilir.' };
         }
         if (r.players.size < 1) {
             return { ok: false, error: 'En az 1 oyuncu gerekli.' };
@@ -597,6 +603,7 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
             }
         }
         if (!this.cleanupIfEmpty(roomId)) {
+            this.refreshHost(r);
             this.emitState(r);
             this.activityRoomService.notifyOverviewChanged(roomId);
         }

@@ -2,6 +2,7 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Chess } from 'chess.js';
 import { Socket } from 'socket.io';
 import { ActivityRoomService } from '../shared/activity-room.service';
+import { GameHostTracker } from '../shared/game-host-tracker';
 
 export type TimeControl = '3+0' | '5+0' | '10+0' | 'unlimited';
 export type ChessColor = 'w' | 'b';
@@ -28,6 +29,7 @@ interface ChessRoom {
     drawOfferBy: ChessColor | null;
     lastMove: { from: string; to: string } | null;
     viewers: Map<string, { socket: Socket; userId: string; displayName: string }>;
+    hostTracker: GameHostTracker;
     clockTimer: NodeJS.Timeout | null;
 }
 
@@ -58,13 +60,6 @@ export class ChessService implements OnModuleInit, OnModuleDestroy {
         this.activityRoomService.registerLeaveListener((roomId, socketId, userId, isExplicitLeave) => {
             this.handleLeaveRoom(roomId, socketId, userId, isExplicitLeave);
         });
-        this.activityRoomService.registerHostChangeListener((roomId, hostUserId) => {
-            const r = this.rooms.get(roomId);
-            if (r) {
-                r.hostUserId = hostUserId;
-                this.emitState(r);
-            }
-        });
     }
 
     onModuleDestroy(): void {
@@ -81,7 +76,8 @@ export class ChessService implements OnModuleInit, OnModuleDestroy {
                 roomId,
                 chess: new Chess(),
                 phase: 'waiting',
-                hostUserId: this.activityRoomService.getRoomHost(roomId)?.userId || null,
+                hostUserId: null,
+                hostTracker: new GameHostTracker(),
                 white: null,
                 black: null,
                 timeControl: '5+0',
@@ -175,6 +171,14 @@ export class ChessService implements OnModuleInit, OnModuleDestroy {
         };
     }
 
+    private refreshHost(r: ChessRoom): void {
+        const activeUserIds: string[] = [];
+        for (const v of r.viewers.values()) {
+            if (v.socket.connected) activeUserIds.push(v.userId);
+        }
+        r.hostUserId = r.hostTracker.syncWithActiveUserIds(activeUserIds);
+    }
+
     private emitState(r: ChessRoom): void {
         for (const v of r.viewers.values()) {
             if (v.socket.connected) {
@@ -208,6 +212,8 @@ export class ChessService implements OnModuleInit, OnModuleDestroy {
         const { roomId, userId, displayName } = this.id(client, data);
         const r = this.getOrCreate(roomId);
         r.viewers.set(client.id, { socket: client, userId, displayName });
+        r.hostTracker.join(userId);
+        this.refreshHost(r);
         if (r.white && r.white.userId === userId) { r.white.disconnected = false; r.white.displayName = displayName; }
         if (r.black && r.black.userId === userId) { r.black.disconnected = false; r.black.displayName = displayName; }
         const snapshot = this.buildSnapshot(r, userId);
@@ -226,6 +232,7 @@ export class ChessService implements OnModuleInit, OnModuleDestroy {
             if (r.black?.userId === userId) r.black = null;
         }
         if (!this.cleanupIfEmpty(roomId)) {
+            this.refreshHost(r);
             this.emitState(r);
             this.activityRoomService.notifyOverviewChanged(roomId);
         }
@@ -287,8 +294,7 @@ export class ChessService implements OnModuleInit, OnModuleDestroy {
     public startGame(client: Socket) {
         const { roomId, userId } = this.id(client);
         const r = this.getOrCreate(roomId);
-        const host = this.activityRoomService.getRoomHost(roomId);
-        if (host && host.userId !== userId) return { ok: false, error: 'Oyunu yalnızca oda sahibi başlatabilir.' };
+        if (r.hostUserId && r.hostUserId !== userId) return { ok: false, error: 'Oyunu yalnızca oyuna ilk giren oyun sahibi başlatabilir.' };
         if (!r.white || !r.black) return { ok: false, error: 'Başlamak için Beyaz ve Siyah koltuklar dolmalı.' };
         r.chess.reset();
         r.phase = 'playing';
@@ -429,6 +435,7 @@ export class ChessService implements OnModuleInit, OnModuleDestroy {
             else r.black.disconnected = true;
         }
         if (!this.cleanupIfEmpty(roomId)) {
+            this.refreshHost(r);
             this.emitState(r);
             this.activityRoomService.notifyOverviewChanged(roomId);
         }

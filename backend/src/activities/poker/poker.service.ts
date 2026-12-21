@@ -5,6 +5,7 @@ import { PokerEngine } from './engine/poker-engine';
 import { decideBotAction } from './engine/bot-ai';
 import { PokerActionType, PokerSettings } from './types';
 import { ActivityRoomService } from '../shared/activity-room.service';
+import { GameHostTracker } from '../shared/game-host-tracker';
 
 interface ViewerEntry {
     socket: Socket;
@@ -16,6 +17,7 @@ interface RoomSession {
     roomId: string;
     engine: PokerEngine;
     viewers: Map<string, ViewerEntry>;
+    hostTracker: GameHostTracker;
     turnTimer: NodeJS.Timeout | null;
     botTimer: NodeJS.Timeout | null;
     nextHandTimer: NodeJS.Timeout | null;
@@ -55,13 +57,6 @@ export class PokerService implements OnModuleInit, OnModuleDestroy {
         this.activityRoomService.registerLeaveListener((roomId, socketId, userId, isExplicitLeave) => {
             this.handleClientLeftRoom(socketId, userId, roomId, isExplicitLeave);
         });
-        this.activityRoomService.registerHostChangeListener((roomId, hostUserId) => {
-            const session = this.rooms.get(roomId);
-            if (session) {
-                session.engine.setExternalHost(hostUserId);
-                this.emitState(session);
-            }
-        });
     }
 
     public setRoomActivityBroadcaster(fn: (roomId: string, payload: RoomActivityPayload) => void): void {
@@ -79,12 +74,11 @@ export class PokerService implements OnModuleInit, OnModuleDestroy {
         let session = this.rooms.get(roomId);
         if (!session) {
             const engine = new PokerEngine(roomId);
-            const roomHost = this.activityRoomService?.getRoomHost(roomId);
-            if (roomHost) engine.setExternalHost(roomHost.userId);
             session = {
                 roomId,
                 engine,
                 viewers: new Map(),
+                hostTracker: new GameHostTracker(),
                 turnTimer: null,
                 botTimer: null,
                 nextHandTimer: null,
@@ -211,8 +205,20 @@ export class PokerService implements OnModuleInit, OnModuleDestroy {
         }
     }
 
+    private refreshHost(session: RoomSession): boolean {
+        const prevHost = session.engine.getHostUserId();
+        const activeUserIds: string[] = [];
+        for (const v of session.viewers.values()) {
+            if (v.socket.connected) activeUserIds.push(v.userId);
+        }
+        const nextHost = session.hostTracker.syncWithActiveUserIds(activeUserIds);
+        session.engine.setExternalHost(nextHost);
+        return prevHost !== nextHost;
+    }
+
     private syncRoomAfterChange(session: RoomSession): void {
         if (this.cleanupIfEmpty(session.roomId)) return;
+        this.refreshHost(session);
         this.scheduleTimers(session);
         this.emitState(session);
         this.broadcastRoomActivity(session.roomId);
@@ -236,6 +242,8 @@ export class PokerService implements OnModuleInit, OnModuleDestroy {
             }
         }
         session.viewers.set(client.id, { socket: client, userId, displayName });
+        session.hostTracker.join(userId);
+        const hostChanged = this.refreshHost(session);
 
         // Reconnect: koltuk sahibi aynı userId ise hemen geri bağla
         const rec = session.engine.reconnectPlayer(userId, displayName);
@@ -250,7 +258,7 @@ export class PokerService implements OnModuleInit, OnModuleDestroy {
 
         const snapshot = session.engine.getClientSnapshot(userId);
         client.emit('poker:state', snapshot);
-        if (rec.reconnected) {
+        if (rec.reconnected || hostChanged) {
             this.emitState(session);
         }
         this.broadcastRoomActivity(roomId);
@@ -275,6 +283,8 @@ export class PokerService implements OnModuleInit, OnModuleDestroy {
         if (!session.viewers.has(client.id)) {
             session.viewers.set(client.id, { socket: client, userId, displayName });
         }
+        session.hostTracker.join(userId);
+        this.refreshHost(session);
         const res = session.engine.seatPlayer(userId, displayName, seatIndex);
         if (!res.ok) return res;
 
@@ -351,10 +361,9 @@ export class PokerService implements OnModuleInit, OnModuleDestroy {
         const session = this.rooms.get(roomId);
         if (!session) return { ok: false, error: 'Masa bulunamadı.' };
 
-        const roomHost = this.activityRoomService?.getRoomHost(roomId);
-        const effectiveHost = roomHost?.userId || session.engine.getHostUserId();
+        const effectiveHost = session.engine.getHostUserId();
         if (effectiveHost && effectiveHost !== userId) {
-            return { ok: false, error: 'Oyunu yalnızca oda sahibi başlatabilir.' };
+            return { ok: false, error: 'Oyunu yalnızca oyuna ilk giren oyun sahibi başlatabilir.' };
         }
         if (session.engine.getEligibleSeatsForNextHand().length < 2) {
             return { ok: false, error: 'Başlamak için en az 2 oyuncu veya bot gerekli.' };
@@ -441,6 +450,8 @@ export class PokerService implements OnModuleInit, OnModuleDestroy {
                 this.syncRoomAfterChange(session);
             } else if (hadViewer) {
                 if (!this.cleanupIfEmpty(rid)) {
+                    const changed = this.refreshHost(session);
+                    if (changed) this.emitState(session);
                     this.broadcastRoomActivity(rid);
                 }
             }
