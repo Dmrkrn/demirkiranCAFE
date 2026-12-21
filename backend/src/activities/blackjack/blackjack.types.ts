@@ -1,0 +1,62 @@
+export type BlackjackPhase = 'waiting' | 'betting' | 'playing' | 'settlement';
+
+export type BlackjackActionType = 'hit' | 'stand' | 'double' | 'split';
+
+export type BlackjackOutcome = 'blackjack' | 'win' | 'push' | 'lose' | 'bust' | null;
+
+export interface BlackjackHandState {
+    cards: string[];
+    bet: number;
+    value: number;
+    isSoft: boolean;
+    isBlackjack: boolean;
+    isSplit: boolean;
+    doubled: boolean;
+    stood: boolean;
+    busted: boolean;
+    outcome: BlackjackOutcome;
+    payoutDelta: number;
+}
+
+export interface BlackjackSeatState {
+    seatIndex: number;
+    userId: string;
+    displayName: string;
+    isBot: boolean;
+    chips: number;
+    pendingBet: number;
+    betLocked: boolean;
+    disconnected: boolean;
+    hands: BlackjackHandState[];
+}
+
+export interface BlackjackLegalActions {
+    canHit: boolean;
+    canStand: boolean;
+    canDouble: boolean;
+    canSplit: boolean;
+}
+
+export interface BlackjackPublicState {
+    roomId: string;
+    roundNumber: number;
+    phase: BlackjackPhase;
+    hostUserId: string | null;
+    minBet: number;
+    maxBet: number;
+    startingChips: number;
+    phaseDeadline: number | null;
+    dealerCards: string[];
+    dealerHoleHidden: boolean;
+    dealerValue: number;
+    actingSeat: number | null;
+    actingHandIndex: number;
+    seats: (BlackjackSeatState | null)[];
+    shoeRemaining: number;
+}
+
+export interface BlackjackSnapshot {
+    publicState: BlackjackPublicState;
+    mySeatIndex: number | null;
+    legalActions: BlackjackLegalActions | null;
+}

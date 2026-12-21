@@ -11,6 +11,13 @@ import { PingMeter } from './components/PingMeter';
 import { SettingsPanel, loadKeybinds } from './components/SettingsPanel';
 import UpdateNotifier from './components/UpdateNotifier';
 import { MusicPlayer } from './components/MusicPlayer';
+import { ActivitiesHub, type ActivityKey, type RoomOverviewPayload } from './activities/ActivitiesHub';
+import { PokerActivity } from './activities/poker/PokerActivity';
+import { BlackjackActivity } from './activities/blackjack/BlackjackActivity';
+import { IsimSehirActivity } from './activities/isim-sehir/IsimSehirActivity';
+import { ChessActivity } from './activities/chess/ChessActivity';
+import { MiniGolfActivity } from './activities/minigolf/MiniGolfActivity';
+import { useSpeakingMap } from './activities/shared/useSpeakingMap';
 import {
     playMuteSound,
     playUnmuteSound,
@@ -191,6 +198,7 @@ function App() {
             closeAll();
             setAvailableScreenShares([]);
             setScreenAudioMap({});
+            setActiveActivity(null);
             stopMedia();
             stopScreenShare();
             setJoiningStatus('connecting'); // Loading göster, login ekranını değil
@@ -340,6 +348,44 @@ function App() {
     // UI ve Noise Gate için mantık:
     // UI (Yeşil ışık): Sadece mikrofon AÇIKSA ve konuşuyorsa yanmalı.
     const isSpeaking = vadIsSpeaking && audioEnabled;
+
+    // Aktivite Modülleri (Oyunlar Hub + 5 Oyun) — sesli sohbetten bağımsız sahne değiştirici
+    const [activeActivity, setActiveActivity] = useState<'hub' | ActivityKey | null>(null);
+    const [roomOverview, setRoomOverview] = useState<RoomOverviewPayload | null>(null);
+
+    const speakingMap = useSpeakingMap({
+        enabled: activeActivity !== null && activeActivity !== 'hub',
+        localUserId: deviceId,
+        localSocketId: clientId,
+        localIsSpeaking: isSpeaking,
+        consumers,
+        peers,
+    });
+
+    useEffect(() => {
+        if (!socket || !isConnected) {
+            setRoomOverview(null);
+            return;
+        }
+        const handleOverview = (payload: RoomOverviewPayload) => {
+            if (payload && payload.roomId === selectedRoom) {
+                setRoomOverview(payload);
+            }
+        };
+        socket.on('activities:overview', handleOverview);
+        socket.emit('activities:get-overview', { roomId: selectedRoom }, (res: RoomOverviewPayload) => {
+            if (res && res.roomId === selectedRoom) {
+                setRoomOverview(res);
+            }
+        });
+        return () => {
+            socket.off('activities:overview', handleOverview);
+        };
+    }, [socket, isConnected, selectedRoom]);
+
+    const activeGamesCount = roomOverview
+        ? Object.values(roomOverview.activities || {}).filter((a) => a.active).length
+        : 0;
 
     // Ses Kontrolü (GÜRÜLTÜ KAPISI / NOISE GATE)
     // isSpeaking ve manual mute durumuna göre ana yayını aç/kapat
@@ -1043,6 +1089,7 @@ function App() {
         stopMedia();
         stopScreenShare();
         stopDjAudio();
+        setActiveActivity(null);
         djAudioProducerIdRef.current = null;
         setCameraOn(false);
         cameraProducerIdRef.current = null;
@@ -1377,6 +1424,24 @@ function App() {
                                 )}
 
                                 <button
+                                    type="button"
+                                    className={`room-btn nav-item poker-nav-btn ${activeActivity !== null ? 'active' : ''} ${activeGamesCount > 0 ? 'has-table' : ''} ${!isJoined ? 'disabled' : ''}`}
+                                    disabled={!isJoined}
+                                    onClick={() => isJoined && setActiveActivity((curr) => (curr === 'hub' ? null : 'hub'))}
+                                    title={!isJoined ? 'Oyunları açmak için önce bir odaya katılın' : 'Oyunlar & Aktiviteler'}
+                                >
+                                    <span className="nav-icon-box">
+                                        <span style={{ fontSize: 15, lineHeight: 1 }}>🎮</span>
+                                    </span>
+                                    <span className="nav-label">Oyunlar</span>
+                                    {isJoined && activeGamesCount > 0 && (
+                                        <span className="poker-live-badge">
+                                            {activeGamesCount} Aktif
+                                        </span>
+                                    )}
+                                </button>
+
+                                <button
                                     className="room-btn nav-item nav-item-seyir"
                                     onClick={() => window.electronAPI ? window.electronAPI.openExternal('https://seyir.cagridemirkiran.com') : window.open('https://seyir.cagridemirkiran.com', '_blank')}
                                 >
@@ -1623,6 +1688,64 @@ function App() {
                                 <div className="room-content">
                                     {/* Sol: Sahne + Floating Kontrol Dock */}
                                     <div className="video-section">
+                                        {activeActivity === 'hub' ? (
+                                            <ActivitiesHub
+                                                overview={roomOverview}
+                                                myUserId={deviceId}
+                                                onSelect={(game) => setActiveActivity(game)}
+                                                onClose={() => setActiveActivity(null)}
+                                            />
+                                        ) : activeActivity === 'poker' ? (
+                                            <PokerActivity
+                                                socket={socket}
+                                                roomId={selectedRoom}
+                                                userId={deviceId}
+                                                displayName={username || 'Oyuncu'}
+                                                speakingMap={speakingMap}
+                                                onBackToHub={() => setActiveActivity('hub')}
+                                                onExit={() => setActiveActivity(null)}
+                                            />
+                                        ) : activeActivity === 'blackjack' ? (
+                                            <BlackjackActivity
+                                                socket={socket}
+                                                roomId={selectedRoom}
+                                                userId={deviceId}
+                                                displayName={username || 'Oyuncu'}
+                                                speakingMap={speakingMap}
+                                                onBackToHub={() => setActiveActivity('hub')}
+                                                onExit={() => setActiveActivity(null)}
+                                            />
+                                        ) : activeActivity === 'isim-sehir' ? (
+                                            <IsimSehirActivity
+                                                socket={socket}
+                                                roomId={selectedRoom}
+                                                userId={deviceId}
+                                                displayName={username || 'Oyuncu'}
+                                                speakingMap={speakingMap}
+                                                onBackToHub={() => setActiveActivity('hub')}
+                                                onExit={() => setActiveActivity(null)}
+                                            />
+                                        ) : activeActivity === 'chess' ? (
+                                            <ChessActivity
+                                                socket={socket}
+                                                roomId={selectedRoom}
+                                                userId={deviceId}
+                                                displayName={username || 'Oyuncu'}
+                                                speakingMap={speakingMap}
+                                                onBackToHub={() => setActiveActivity('hub')}
+                                                onExit={() => setActiveActivity(null)}
+                                            />
+                                        ) : activeActivity === 'minigolf' ? (
+                                            <MiniGolfActivity
+                                                socket={socket}
+                                                roomId={selectedRoom}
+                                                userId={deviceId}
+                                                displayName={username || 'Oyuncu'}
+                                                speakingMap={speakingMap}
+                                                onBackToHub={() => setActiveActivity('hub')}
+                                                onExit={() => setActiveActivity(null)}
+                                            />
+                                        ) : (
                                         <div className={`video-grid ${(isSharing && screenStream) || consumers.find(c => c.appData?.isScreen) || availableScreenShares.length > 0 ? 'presentation-active' : tileGridClass}`}>
                                             {/* Sunum Modu Aktifse */}
                                             {((isSharing && screenStream) || consumers.find(c => c.appData?.isScreen) || availableScreenShares.length > 0) ? (
@@ -1848,6 +1971,7 @@ function App() {
                                                 </>
                                             )}
                                         </div>
+                                        )}
 
                                         {/* Floating Kontrol Dock */}
                                         <div className="control-bar">

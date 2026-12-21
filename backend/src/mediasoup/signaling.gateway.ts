@@ -7,11 +7,12 @@ import {
     ConnectedSocket,
     MessageBody,
 } from '@nestjs/websockets';
-import { Logger } from '@nestjs/common';
+import { Logger, Optional } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import { MediasoupService } from './mediasoup.service';
 import { types as mediasoupTypes } from 'mediasoup';
 import { ConfigService } from '@nestjs/config';
+import { ActivityRoomService } from '../activities/shared/activity-room.service';
 
 /**
  * SignalingGateway
@@ -55,7 +56,8 @@ export class SignalingGateway implements OnGatewayConnection, OnGatewayDisconnec
 
     constructor(
         private readonly mediasoupService: MediasoupService,
-        private readonly configService: ConfigService
+        private readonly configService: ConfigService,
+        @Optional() private readonly activityRoomService?: ActivityRoomService,
     ) { }
 
     /**
@@ -85,9 +87,13 @@ export class SignalingGateway implements OnGatewayConnection, OnGatewayDisconnec
 
         const clientInfo = this.clients.get(client.id);
         const roomId = (clientInfo as any)?.roomId;
+        const deviceId = (clientInfo as any)?.deviceId || (client as any).deviceId;
         const hadJoinedRoom = Boolean(
             roomId && ((clientInfo as any)?.deviceId || (clientInfo?.username && clientInfo.username !== 'Anonim'))
         );
+
+        // Aktivitelerde bağlantısı kopan oyuncuyu bildir (reconnect için koltuk/state korunsun)
+        this.activityRoomService?.onMemberLeft(roomId, client.id, deviceId, false);
 
         // Mediasoup kaynaklarını temizle
         this.mediasoupService.cleanupClient(client.id);
@@ -432,6 +438,8 @@ export class SignalingGateway implements OnGatewayConnection, OnGatewayDisconnec
             (clientInfo as any).deviceId = data.deviceId; // Cihaz UUID
             clientInfo.username = data.username;
             (client as any).username = data.username; // Music-bot gateway'in de okuyabilmesi için socket'e de yaz
+            (client as any).deviceId = data.deviceId || client.id;
+            (client as any).roomId = roomId;
 
             // Önceki odalardan çık
             client.rooms.forEach(r => {
@@ -440,6 +448,9 @@ export class SignalingGateway implements OnGatewayConnection, OnGatewayDisconnec
                 }
             });
             client.join(roomId);
+
+            // Odaya ilk katılan kişi otomatik oda sahibi olur
+            this.activityRoomService?.onMemberJoined(roomId, client.id, data.deviceId || client.id, data.username);
 
             this.logger.log(`👤 Kullanıcı katıldı: ${client.id} -> ${data.username} @ ${roomId}`);
 
@@ -461,6 +472,10 @@ export class SignalingGateway implements OnGatewayConnection, OnGatewayDisconnec
     handleLeaveRoom(@ConnectedSocket() client: Socket) {
         const clientInfo = this.clients.get(client.id);
         const prevRoomId = (clientInfo as any)?.roomId || 'main';
+        const deviceId = (clientInfo as any)?.deviceId || (client as any).deviceId;
+
+        // Aktivitelerde koltuktan temiz şekilde kaldır ve oda sahipliğini devret
+        this.activityRoomService?.onMemberLeft(prevRoomId, client.id, deviceId, true);
 
         this.mediasoupService.cleanupClient(client.id);
 
