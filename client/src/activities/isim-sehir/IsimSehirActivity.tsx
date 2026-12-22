@@ -174,8 +174,10 @@ export function IsimSehirActivity({
                             ⏱ {remainingSec}s {state.fastCountdownTriggered ? '(Hızlandırıldı!)' : ''}
                         </span>
                     )}
-                    {state?.phase === 'voting' && remainingSec > 0 && (
-                        <span className="ish-timer vote">🗳 Oylama: {remainingSec}s</span>
+                    {state?.phase === 'voting' && (
+                        <span className="ish-timer vote">
+                            🗳 Oylama ({state.pendingVotes.filter((v) => v.myVote !== null).length}/{state.pendingVotes.length})
+                        </span>
                     )}
                 </div>
 
@@ -239,7 +241,7 @@ export function IsimSehirActivity({
                         <p className="ish-desc">
                             <strong>isimsehir.tr</strong> tarzı 6 kategori (<em>İsim, Ülke/Şehir, Hayvan, Bitki, Eşya, Ünlü</em>).
                             İlk bitirenler hız bonusu kazanır (<strong>🥇 +15 · 🥈 +10 · 🥉 +5</strong>, en az 3 doğru).
-                            Sözlükte olmayan kelimeler 20 saniyelik oylamaya açılır.
+                            Sözlükte olmayan kelimeler oylamaya açılır; herkes oy kullanınca sonuçlanır.
                         </p>
 
                         <div className="ish-settings-row">
@@ -343,7 +345,7 @@ export function IsimSehirActivity({
                     <div className="ish-voting-wrap">
                         <div className="ish-voting-header">
                             <h3>Belirsiz Kelime Oylaması ({state.pendingVotes.length} Kelime)</h3>
-                            <span>Sözlükte bulunamayan kelimeleri oylayın (Eşitlikte kabul edilir)</span>
+                            <span>Sözlükte bulunamayan kelimeleri oylayın · Herkes oy verdiğinde otomatik biter (Eşitlikte kabul edilir)</span>
                         </div>
                         <div className="ish-vote-list">
                             {state.pendingVotes.map((item) => (

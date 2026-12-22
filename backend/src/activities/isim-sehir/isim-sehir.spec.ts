@@ -1,4 +1,4 @@
-import { calculateRoundScores } from './isim-sehir.service';
+import { calculateRoundScores, IsimSehirService } from './isim-sehir.service';
 import { trNormalizeWord, trUpper, validateCategoryEntry } from './turkish-dictionary';
 
 describe('Isim Sehir Hayvan (isimsehir.tr) dictionary & scoring', () => {
@@ -77,5 +77,85 @@ describe('Isim Sehir Hayvan (isimsehir.tr) dictionary & scoring', () => {
         expect(result[1].roundScore).toBe(15);
         expect(result[2].speedBonus).toBe(5);
         expect(result[2].roundScore).toBe(65); // 60 + 5
+    });
+
+    test('Voting phase has no timer and finishes automatically when all active players vote or remaining leave', () => {
+        const mockActivityRoom = {
+            registerStatusProvider: jest.fn(),
+            registerLeaveListener: jest.fn(),
+            notifyOverviewChanged: jest.fn(),
+        } as any;
+        const service = new IsimSehirService(mockActivityRoom);
+
+        const makeClient = (id: string, userId: string, displayName: string) => ({
+            id,
+            roomId: 'vote-room',
+            deviceId: userId,
+            username: displayName,
+            connected: true,
+            emit: jest.fn(),
+        }) as any;
+
+        const c1 = makeClient('s1', 'u1', 'Ali');
+        const c2 = makeClient('s2', 'u2', 'Ayşe');
+
+        service.joinView(c1);
+        service.joinView(c2);
+        service.startGame(c1);
+
+        const letter = c1.emit.mock.calls[c1.emit.mock.calls.length - 1][1].currentLetter;
+        const mysteryWord = `${letter}zxqwm`;
+
+        service.submitAnswers(c1, { unlu: mysteryWord });
+        service.submitAnswers(c2, {});
+
+        const snapAfterSubmit = c1.emit.mock.calls[c1.emit.mock.calls.length - 1][1];
+        expect(snapAfterSubmit.phase).toBe('voting');
+        expect(snapAfterSubmit.phaseDeadline).toBeNull();
+        expect(snapAfterSubmit.pendingVotes.length).toBe(1);
+
+        const itemId = snapAfterSubmit.pendingVotes[0].itemId;
+
+        // Only 1st player votes -> still in voting
+        service.castVote(c1, itemId, true);
+        const snapAfterOneVote = c1.emit.mock.calls[c1.emit.mock.calls.length - 1][1];
+        expect(snapAfterOneVote.phase).toBe('voting');
+        expect(snapAfterOneVote.phaseDeadline).toBeNull();
+
+        // 2nd player votes -> finishes immediately
+        service.castVote(c2, itemId, true);
+        const snapAfterAllVotes = c1.emit.mock.calls[c1.emit.mock.calls.length - 1][1];
+        expect(['round_results', 'match_over']).toContain(snapAfterAllVotes.phase);
+
+        // Also verify disconnect/leave auto-finalizes voting when remaining active players have already voted
+        const c3 = makeClient('s3', 'u3', 'Can');
+        const c4 = makeClient('s4', 'u4', 'Deniz');
+        const makeRoomClient = (id: string, userId: string, displayName: string) => ({
+            id,
+            roomId: 'vote-leave-room',
+            deviceId: userId,
+            username: displayName,
+            connected: true,
+            emit: jest.fn(),
+        }) as any;
+        const l1 = makeRoomClient(c3.id, c3.deviceId, c3.username);
+        const l2 = makeRoomClient(c4.id, c4.deviceId, c4.username);
+        service.joinView(l1);
+        service.joinView(l2);
+        service.startGame(l1);
+        const lLetter = l1.emit.mock.calls[l1.emit.mock.calls.length - 1][1].currentLetter;
+        service.submitAnswers(l1, { unlu: `${lLetter}zxqwn` });
+        service.submitAnswers(l2, {});
+        const lSnap = l1.emit.mock.calls[l1.emit.mock.calls.length - 1][1];
+        expect(lSnap.phase).toBe('voting');
+        expect(lSnap.phaseDeadline).toBeNull();
+        service.castVote(l1, lSnap.pendingVotes[0].itemId, true);
+        expect(l1.emit.mock.calls[l1.emit.mock.calls.length - 1][1].phase).toBe('voting');
+
+        service.leaveView(l2);
+        const snapAfterLeave = l1.emit.mock.calls[l1.emit.mock.calls.length - 1][1];
+        expect(['round_results', 'match_over']).toContain(snapAfterLeave.phase);
+
+        service.onModuleDestroy();
     });
 });

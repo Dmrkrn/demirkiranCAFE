@@ -315,6 +315,20 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
         return { ok: true, snapshot };
     }
 
+    private getActivePlayerIds(r: IsimSehirRoom): string[] {
+        return Array.from(r.players.values())
+            .filter((p) => !p.disconnected)
+            .map((p) => p.userId);
+    }
+
+    private haveAllActivePlayersVoted(r: IsimSehirRoom): boolean {
+        const activeIds = this.getActivePlayerIds(r);
+        if (activeIds.length === 0) return true;
+        return r.pendingVotes.every((item) =>
+            activeIds.every((uid) => item.approvals.includes(uid) || item.rejections.includes(uid)),
+        );
+    }
+
     public leaveView(client: Socket) {
         const { roomId, userId } = this.id(client);
         const r = this.rooms.get(roomId);
@@ -324,7 +338,11 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
         r.drafts.delete(userId);
         if (!this.cleanupIfEmpty(roomId)) {
             this.refreshHost(r);
-            this.emitState(r);
+            if (r.phase === 'voting' && this.haveAllActivePlayersVoted(r)) {
+                this.finalizeVoting(r);
+            } else {
+                this.emitState(r);
+            }
             this.activityRoomService.notifyOverviewChanged(roomId);
         }
         return { ok: true };
@@ -523,12 +541,7 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
         if (pending.length > 0) {
             r.pendingVotes = pending;
             r.phase = 'voting';
-            r.phaseDeadline = Date.now() + 20000;
-            r.timer = setTimeout(() => {
-                r.timer = null;
-                if (!this.rooms.has(r.roomId)) return;
-                this.finalizeVoting(r);
-            }, 20000);
+            r.phaseDeadline = null;
             this.emitState(r);
             this.activityRoomService.notifyOverviewChanged(r.roomId);
         } else {
@@ -540,6 +553,8 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
         const { roomId, userId } = this.id(client);
         const r = this.rooms.get(roomId);
         if (!r || r.phase !== 'voting') return { ok: false };
+        const voter = r.players.get(userId);
+        if (!voter || voter.disconnected) return { ok: false, error: 'Sadece aktif oyuncular oy kullanabilir.' };
         const item = r.pendingVotes.find((v) => v.itemId === itemId);
         if (!item) return { ok: false };
 
@@ -548,9 +563,7 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
         if (approve) item.approvals.push(userId);
         else item.rejections.push(userId);
 
-        const activeCount = Math.max(1, Array.from(r.players.values()).filter((p) => !p.disconnected).length);
-        const allVoted = r.pendingVotes.every((v) => v.approvals.length + v.rejections.length >= activeCount);
-        if (allVoted) {
+        if (this.haveAllActivePlayersVoted(r)) {
             this.finalizeVoting(r);
             return { ok: true };
         }
@@ -641,7 +654,11 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
         }
         if (!this.cleanupIfEmpty(roomId)) {
             this.refreshHost(r);
-            this.emitState(r);
+            if (r.phase === 'voting' && this.haveAllActivePlayersVoted(r)) {
+                this.finalizeVoting(r);
+            } else {
+                this.emitState(r);
+            }
             this.activityRoomService.notifyOverviewChanged(roomId);
         }
     }
