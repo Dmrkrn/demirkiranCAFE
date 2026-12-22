@@ -17,6 +17,7 @@ import { BlackjackActivity } from './activities/blackjack/BlackjackActivity';
 import { IsimSehirActivity } from './activities/isim-sehir/IsimSehirActivity';
 import { ChessActivity } from './activities/chess/ChessActivity';
 import { MiniGolfActivity } from './activities/minigolf/MiniGolfActivity';
+import { RouletteActivity } from './activities/roulette/RouletteActivity';
 import { useSpeakingMap } from './activities/shared/useSpeakingMap';
 import {
     playMuteSound,
@@ -1737,6 +1738,16 @@ function App() {
                                             />
                                         ) : activeActivity === 'minigolf' ? (
                                             <MiniGolfActivity
+                                                socket={socket}
+                                                roomId={selectedRoom}
+                                                userId={deviceId}
+                                                displayName={username || 'Oyuncu'}
+                                                speakingMap={speakingMap}
+                                                onBackToHub={() => setActiveActivity('hub')}
+                                                onExit={() => setActiveActivity(null)}
+                                            />
+                                        ) : activeActivity === 'roulette' ? (
+                                            <RouletteActivity
                                                 socket={socket}
                                                 roomId={selectedRoom}
                                                 userId={deviceId}

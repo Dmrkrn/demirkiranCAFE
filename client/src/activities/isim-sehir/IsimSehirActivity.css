@@ -353,5 +353,12 @@
 .ish-cell.rejected .ish-cell-word { text-decoration: line-through; color: #f87171; }
 .ish-cell.rejected .ish-cell-pts { color: #94a3b8; }
 .ish-cell.empty { color: #64748b; }
+.ish-td-speed { color: #facc15; font-weight: 800; }
 .ish-td-round { color: #38bdf8; font-weight: 800; }
 .ish-td-total { color: #fde68a; font-weight: 900; font-size: 0.88rem; }
+
+@media (max-width: 720px) {
+    .ish-form-grid { grid-template-columns: 1fr; }
+    .ish-letter-box { width: 78px; height: 78px; }
+    .ish-letter { font-size: 2.3rem; }
+}

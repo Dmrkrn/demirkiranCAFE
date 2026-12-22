@@ -1,7 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Avatar } from '../../components/Avatar';
 import { PlayingCard } from '../poker/PlayingCard';
 import { isPokerSfxMuted, playCheckSfx, playChipSfx, playDealSfx, playWinSfx, setPokerSfxMuted } from '../poker/pokerSfx';
+import { useActivityFullscreen } from '../shared/useActivityFullscreen';
+import { useStageScale } from '../shared/useStageScale';
+import '../shared/activities-shared.css';
 import './BlackjackActivity.css';
 
 interface BlackjackHandState {
@@ -86,6 +89,10 @@ export function BlackjackActivity({
     onBackToHub,
     onExit,
 }: BlackjackActivityProps) {
+    const rootRef = useRef<HTMLDivElement | null>(null);
+    const stageRef = useRef<HTMLElement | null>(null);
+    const { isFullscreen, toggleFullscreen } = useActivityFullscreen(rootRef);
+    const tableScale = useStageScale(stageRef, 960, 440, 12, 0.44, 1.18);
     const [snapshot, setSnapshot] = useState<BlackjackSnapshot | null>(null);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const [draftBet, setDraftBet] = useState<number>(100);
@@ -152,7 +159,7 @@ export function BlackjackActivity({
     const botCount = pub ? pub.seats.filter((s) => s?.isBot).length : 0;
 
     return (
-        <div className="bj-root">
+        <div className="bj-root" ref={rootRef}>
             <header className="bj-topbar">
                 <div className="bj-topbar-left">
                     {onBackToHub && (
@@ -199,6 +206,14 @@ export function BlackjackActivity({
                     <button type="button" className="bj-icon-btn" onClick={toggleSfx}>
                         {sfxMuted ? '🔇' : '🔊'}
                     </button>
+                    <button
+                        type="button"
+                        className="act-fs-btn"
+                        onClick={toggleFullscreen}
+                        title={isFullscreen ? 'Tam ekrandan çık' : 'Tam ekran'}
+                    >
+                        {isFullscreen ? '🗗' : '⛶'}
+                    </button>
                     <button type="button" className="bj-exit-btn" onClick={onExit}>
                         Aktiviteden Çık
                     </button>
@@ -207,8 +222,18 @@ export function BlackjackActivity({
 
             {errorMsg && <div className="bj-toast">⚠️ {errorMsg}</div>}
 
-            <main className="bj-table-area">
-                <div className="bj-felt">
+            <main className="bj-table-area" ref={stageRef}>
+                <div
+                    className="bj-felt"
+                    style={{
+                        width: 940,
+                        height: 430,
+                        maxWidth: 'none',
+                        flexShrink: 0,
+                        transform: `scale(${tableScale})`,
+                        transformOrigin: 'center center',
+                    }}
+                >
                     <div className="bj-felt-arc-label">BLACKJACK ÖDEME 3:2 · KASA 17&apos;DE KALIR</div>
 
                     {/* Kasa (Dealer) Alanı */}

@@ -2,36 +2,34 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Socket } from 'socket.io';
 import { ActivityRoomService } from '../shared/activity-room.service';
 import { GameHostTracker } from '../shared/game-host-tracker';
-import { GOLF_COURSES, GolfCourse } from './courses';
-import { simulateGolfShot } from './golf-physics';
+import { GOLF_COURSES, getSpawnPos, GolfCourse } from './courses';
+import { MAX_SPEED, PhysicsEvent, SimBall, stepMultiBallPhysics } from './golf-physics';
 
-const BALL_COLORS = ['#f97316', '#38bdf8', '#facc15', '#ec4899', '#a78bfa', '#4ade80', '#fb7185', '#e2e8f0'];
-const MAX_STROKES = 8;
+const BALL_COLORS = ['#f97316', '#38bdf8', '#facc15', '#ec4899', '#a78bfa', '#4ade80', '#fb7185', '#f8fafc'];
+const MAX_STROKES = 10;
+const HOLE_DURATION_MS = 65000;
+const RUSH_REMAINING_MS = 15000;
 
-export interface GolfPlayer {
-    userId: string;
+export interface GolfPlayer extends SimBall {
     displayName: string;
     color: string;
-    x: number;
-    y: number;
-    holed: boolean;
-    holeStrokes: number;
-    scores: number[]; // her delik için vuruş sayısı
+    scores: number[];
     totalStrokes: number;
-    disconnected: boolean;
 }
 
 interface GolfRoom {
     roomId: string;
     phase: 'lobby' | 'playing' | 'hole_summary' | 'finished';
     hostUserId: string | null;
-    holeIndex: number;
-    players: GolfPlayer[];
-    actingUserId: string | null;
-    turnDeadline: number | null;
-    viewers: Map<string, { socket: Socket; userId: string; displayName: string }>;
     hostTracker: GameHostTracker;
-    timer: NodeJS.Timeout | null;
+    holeIndex: number;
+    holeStartedAt: number;
+    holeDeadline: number | null;
+    rushTriggered: boolean;
+    players: GolfPlayer[];
+    viewers: Map<string, { socket: Socket; userId: string; displayName: string }>;
+    physicsInterval: NodeJS.Timeout | null;
+    phaseTimer: NodeJS.Timeout | null;
 }
 
 @Injectable()
@@ -57,7 +55,7 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
 
     onModuleDestroy(): void {
         for (const r of this.rooms.values()) {
-            if (r.timer) clearTimeout(r.timer);
+            this.stopTimers(r);
         }
         this.rooms.clear();
     }
@@ -71,22 +69,36 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
                 hostUserId: null,
                 hostTracker: new GameHostTracker(),
                 holeIndex: 0,
+                holeStartedAt: Date.now(),
+                holeDeadline: null,
+                rushTriggered: false,
                 players: [],
-                actingUserId: null,
-                turnDeadline: null,
                 viewers: new Map(),
-                timer: null,
+                physicsInterval: null,
+                phaseTimer: null,
             };
             this.rooms.set(roomId, r);
         }
         return r;
     }
 
-    private clearTimer(r: GolfRoom): void {
-        if (r.timer) {
-            clearTimeout(r.timer);
-            r.timer = null;
+    private stopTimers(r: GolfRoom): void {
+        if (r.physicsInterval) {
+            clearInterval(r.physicsInterval);
+            r.physicsInterval = null;
         }
+        if (r.phaseTimer) {
+            clearTimeout(r.phaseTimer);
+            r.phaseTimer = null;
+        }
+    }
+
+    private refreshHost(r: GolfRoom): void {
+        const activeUserIds: string[] = [];
+        for (const v of r.viewers.values()) {
+            if (v.socket.connected) activeUserIds.push(v.userId);
+        }
+        r.hostUserId = r.hostTracker.syncWithActiveUserIds(activeUserIds);
     }
 
     private getCourse(r: GolfRoom): GolfCourse {
@@ -101,18 +113,24 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
             holeIndex: r.holeIndex,
             totalHoles: GOLF_COURSES.length,
             course: this.getCourse(r),
-            players: r.players.map((p) => ({ ...p, scores: [...p.scores] })),
-            actingUserId: r.actingUserId,
-            turnDeadline: r.turnDeadline,
+            elapsedMs: Date.now() - r.holeStartedAt,
+            holeDeadline: r.holeDeadline,
+            rushTriggered: r.rushTriggered,
+            players: r.players.map((p) => ({
+                userId: p.userId,
+                displayName: p.displayName,
+                color: p.color,
+                x: Math.round(p.x * 10) / 10,
+                y: Math.round(p.y * 10) / 10,
+                vx: Math.round(p.vx * 10) / 10,
+                vy: Math.round(p.vy * 10) / 10,
+                holed: p.holed,
+                holeStrokes: p.holeStrokes,
+                scores: [...p.scores],
+                totalStrokes: p.totalStrokes,
+                disconnected: p.disconnected,
+            })),
         };
-    }
-
-    private refreshHost(r: GolfRoom): void {
-        const activeUserIds: string[] = [];
-        for (const v of r.viewers.values()) {
-            if (v.socket.connected) activeUserIds.push(v.userId);
-        }
-        r.hostUserId = r.hostTracker.syncWithActiveUserIds(activeUserIds);
     }
 
     private emitState(r: GolfRoom): void {
@@ -122,9 +140,24 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
         }
     }
 
-    private emitShotAnim(r: GolfRoom, payload: any): void {
+    private emitTick(r: GolfRoom, events: PhysicsEvent[]): void {
+        const payload = {
+            elapsedMs: Date.now() - r.holeStartedAt,
+            holeDeadline: r.holeDeadline,
+            rushTriggered: r.rushTriggered,
+            players: r.players.map((p) => ({
+                userId: p.userId,
+                x: Math.round(p.x * 10) / 10,
+                y: Math.round(p.y * 10) / 10,
+                vx: Math.round(p.vx * 10) / 10,
+                vy: Math.round(p.vy * 10) / 10,
+                holed: p.holed,
+                holeStrokes: p.holeStrokes,
+            })),
+            events,
+        };
         for (const v of r.viewers.values()) {
-            if (v.socket.connected) v.socket.emit('minigolf:shot-anim', payload);
+            if (v.socket.connected) v.socket.emit('minigolf:tick', payload);
         }
     }
 
@@ -133,7 +166,7 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
         if (!r) return true;
         const alive = r.players.some((p) => !p.disconnected);
         if (r.viewers.size === 0 && !alive) {
-            this.clearTimer(r);
+            this.stopTimers(r);
             this.rooms.delete(roomId);
             this.activityRoomService.notifyOverviewChanged(roomId);
             return true;
@@ -141,111 +174,98 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
         return false;
     }
 
-    private scheduleTurnTimer(r: GolfRoom): void {
-        this.clearTimer(r);
-        if (r.phase !== 'playing' || !r.actingUserId) return;
-        const currentUserId = r.actingUserId;
-        r.turnDeadline = Date.now() + 22000;
-        r.timer = setTimeout(() => {
-            r.timer = null;
-            if (!this.rooms.has(r.roomId) || r.actingUserId !== currentUserId) return;
-            const course = this.getCourse(r);
-            const p = r.players.find((pl) => pl.userId === currentUserId);
-            if (!p) return;
-            const angle = Math.atan2(course.cup.y - p.y, course.cup.x - p.x);
-            this.executeShot(r, currentUserId, angle, 0.32);
-        }, 22000);
-    }
-
-    private startHole(r: GolfRoom, index: number): void {
-        this.clearTimer(r);
-        r.holeIndex = index;
+    private finishHole(r: GolfRoom): void {
+        this.stopTimers(r);
         const course = this.getCourse(r);
-        r.phase = 'playing';
         for (const p of r.players) {
-            p.x = course.start.x;
-            p.y = course.start.y;
-            p.holed = false;
-            p.holeStrokes = 0;
+            if (!p.holed) {
+                p.scores[r.holeIndex] = Math.min(MAX_STROKES, Math.max(p.holeStrokes, course.par + 3));
+            } else {
+                p.scores[r.holeIndex] = Math.min(MAX_STROKES, p.holeStrokes);
+            }
+            p.totalStrokes = p.scores.reduce((acc, v) => acc + (v || 0), 0);
         }
-        const first = r.players.find((p) => !p.disconnected) || r.players[0];
-        r.actingUserId = first ? first.userId : null;
-        this.scheduleTurnTimer(r);
+
+        if (r.holeIndex + 1 >= GOLF_COURSES.length) {
+            r.phase = 'finished';
+            r.holeDeadline = null;
+        } else {
+            r.phase = 'hole_summary';
+            r.holeDeadline = Date.now() + 3500;
+            r.phaseTimer = setTimeout(() => {
+                r.phaseTimer = null;
+                if (!this.rooms.has(r.roomId)) return;
+                this.startHole(r, r.holeIndex + 1);
+            }, 3500);
+        }
         this.emitState(r);
         this.activityRoomService.notifyOverviewChanged(r.roomId);
     }
 
-    private advanceTurn(r: GolfRoom, lastUserId: string): void {
-        const remaining = r.players.filter((p) => !p.holed && !p.disconnected);
-        if (remaining.length === 0) {
-            this.clearTimer(r);
-            for (const p of r.players) {
-                p.scores[r.holeIndex] = p.holeStrokes;
-                p.totalStrokes = p.scores.reduce((acc, v) => acc + (v || 0), 0);
-            }
-            if (r.holeIndex + 1 >= GOLF_COURSES.length) {
-                r.phase = 'finished';
-                r.actingUserId = null;
-                r.turnDeadline = null;
-            } else {
-                r.phase = 'hole_summary';
-                r.actingUserId = null;
-                r.turnDeadline = Date.now() + 3500;
-                r.timer = setTimeout(() => {
-                    r.timer = null;
-                    if (!this.rooms.has(r.roomId)) return;
-                    this.startHole(r, r.holeIndex + 1);
-                }, 3500);
-            }
-            this.emitState(r);
-            this.activityRoomService.notifyOverviewChanged(r.roomId);
-            return;
-        }
-
-        const startIdx = r.players.findIndex((p) => p.userId === lastUserId);
-        let nextPlayer = remaining[0];
-        for (let offset = 1; offset <= r.players.length; offset++) {
-            const candidate = r.players[(startIdx + offset + r.players.length) % r.players.length];
-            if (candidate && !candidate.holed && !candidate.disconnected) {
-                nextPlayer = candidate;
-                break;
-            }
-        }
-        r.actingUserId = nextPlayer.userId;
-        this.scheduleTurnTimer(r);
-        this.emitState(r);
-    }
-
-    private executeShot(r: GolfRoom, userId: string, angle: number, power: number) {
-        if (r.phase !== 'playing' || r.actingUserId !== userId) {
-            return { ok: false, error: 'Sıra sizde değil.' };
-        }
-        const player = r.players.find((p) => p.userId === userId);
-        if (!player || player.holed) return { ok: false, error: 'Vuruş yapılamaz.' };
-
+    private startHole(r: GolfRoom, index: number): void {
+        this.stopTimers(r);
+        r.holeIndex = index;
         const course = this.getCourse(r);
-        const sim = simulateGolfShot(course, player.x, player.y, angle, power);
-        player.holeStrokes += sim.splashed ? 2 : 1;
-        player.x = sim.finalPos.x;
-        player.y = sim.finalPos.y;
-        if (sim.holed || player.holeStrokes >= MAX_STROKES) {
-            player.holed = true;
-            player.scores[r.holeIndex] = Math.min(MAX_STROKES, player.holeStrokes);
-            player.totalStrokes = player.scores.reduce((acc, v) => acc + (v || 0), 0);
-        }
+        r.phase = 'playing';
+        r.holeStartedAt = Date.now();
+        r.holeDeadline = r.holeStartedAt + HOLE_DURATION_MS;
+        r.rushTriggered = false;
 
-        this.emitShotAnim(r, {
-            playerId: userId,
-            color: player.color,
-            points: sim.points,
-            holed: sim.holed,
-            splashed: sim.splashed,
-            bounced: sim.bounced,
-            boosted: sim.boosted,
+        r.players.forEach((p, i) => {
+            const sp = getSpawnPos(course, i);
+            p.x = sp.x;
+            p.y = sp.y;
+            p.lastSafeX = sp.x;
+            p.lastSafeY = sp.y;
+            p.vx = 0;
+            p.vy = 0;
+            p.holed = false;
+            p.holeStrokes = 0;
         });
 
-        this.advanceTurn(r, userId);
-        return { ok: true };
+        // 30 Hz eş zamanlı fizik döngüsü (içte 3 alt adım = 90 Hz doğruluk)
+        let lastTick = Date.now();
+        r.physicsInterval = setInterval(() => {
+            if (!this.rooms.has(r.roomId) || r.phase !== 'playing') {
+                this.stopTimers(r);
+                return;
+            }
+            const now = Date.now();
+            const dt = Math.min(0.05, (now - lastTick) / 1000);
+            lastTick = now;
+
+            const allEvents: PhysicsEvent[] = [];
+            const subSteps = 3;
+            const subDt = dt / subSteps;
+            const elapsed = now - r.holeStartedAt;
+
+            for (let s = 0; s < subSteps; s++) {
+                const evs = stepMultiBallPhysics(course, r.players, subDt, elapsed + s * subDt * 1000, MAX_STROKES);
+                for (const ev of evs) allEvents.push(ev);
+            }
+
+            // İlk kişi deliğe sokarsa süreyi 15 saniyeye düşür
+            const anyHoled = r.players.some((p) => p.holed);
+            if (anyHoled && !r.rushTriggered && r.holeDeadline && r.holeDeadline - now > RUSH_REMAINING_MS) {
+                r.rushTriggered = true;
+                r.holeDeadline = now + RUSH_REMAINING_MS;
+            }
+
+            // Aktif hareket veya olay varsa tüm istemcilere tick yolla
+            const anyMoving = r.players.some((p) => Math.hypot(p.vx, p.vy) > 0.5);
+            const hasMovingWalls = Boolean(course.movingWalls && course.movingWalls.length > 0);
+            if (anyMoving || allEvents.length > 0 || hasMovingWalls) {
+                this.emitTick(r, allEvents);
+            }
+
+            const unfinished = r.players.filter((p) => !p.holed && !p.disconnected);
+            if (unfinished.length === 0 || (r.holeDeadline && now >= r.holeDeadline)) {
+                this.finishHole(r);
+            }
+        }, 33);
+
+        this.emitState(r);
+        this.activityRoomService.notifyOverviewChanged(r.roomId);
     }
 
     private id(client: Socket, fallback?: any) {
@@ -268,12 +288,17 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
             existing.disconnected = false;
             existing.displayName = displayName;
         } else if (r.phase === 'lobby' && r.players.length < 8) {
+            const sp = getSpawnPos(GOLF_COURSES[0], r.players.length);
             r.players.push({
                 userId,
                 displayName,
                 color: BALL_COLORS[r.players.length % BALL_COLORS.length],
-                x: GOLF_COURSES[0].start.x,
-                y: GOLF_COURSES[0].start.y,
+                x: sp.x,
+                y: sp.y,
+                vx: 0,
+                vy: 0,
+                lastSafeX: sp.x,
+                lastSafeY: sp.y,
                 holed: false,
                 holeStrokes: 0,
                 scores: [],
@@ -293,9 +318,6 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
         if (!r) return { ok: true };
         r.viewers.delete(client.id);
         r.players = r.players.filter((p) => p.userId !== userId);
-        if (r.actingUserId === userId && r.phase === 'playing') {
-            this.advanceTurn(r, userId);
-        }
         if (!this.cleanupIfEmpty(roomId)) {
             this.refreshHost(r);
             this.emitState(r);
@@ -307,7 +329,9 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
     public startGame(client: Socket) {
         const { roomId, userId } = this.id(client);
         const r = this.getOrCreate(roomId);
-        if (r.hostUserId && r.hostUserId !== userId) return { ok: false, error: 'Oyunu yalnızca oyuna ilk giren oyun sahibi başlatabilir.' };
+        if (r.hostUserId && r.hostUserId !== userId) {
+            return { ok: false, error: 'Oyunu yalnızca oyuna ilk giren oyun sahibi başlatabilir.' };
+        }
         if (r.players.length === 0) return { ok: false, error: 'En az 1 oyuncu gerekli.' };
         for (const p of r.players) {
             p.scores = [];
@@ -320,9 +344,23 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
     public shoot(client: Socket, data: { angle: number; power: number }) {
         const { roomId, userId } = this.id(client);
         const r = this.rooms.get(roomId);
-        if (!r) return { ok: false };
+        if (!r || r.phase !== 'playing') return { ok: false };
         if (!Number.isFinite(data?.angle) || !Number.isFinite(data?.power)) return { ok: false, error: 'Geçersiz vuruş.' };
-        return this.executeShot(r, userId, data.angle, data.power);
+
+        const player = r.players.find((p) => p.userId === userId);
+        if (!player || player.holed) return { ok: false, error: 'Top zaten delikte.' };
+        if (Math.hypot(player.vx, player.vy) > 12) return { ok: false, error: 'Top durmadan tekrar vuramazsın.' };
+        if (player.holeStrokes >= MAX_STROKES) return { ok: false };
+
+        const clampedPower = Math.max(0.08, Math.min(1, data.power));
+        const speed = clampedPower * MAX_SPEED;
+        player.lastSafeX = player.x;
+        player.lastSafeY = player.y;
+        player.vx = Math.cos(data.angle) * speed;
+        player.vy = Math.sin(data.angle) * speed;
+        player.holeStrokes++;
+        this.emitTick(r, []);
+        return { ok: true };
     }
 
     private handleLeaveRoom(roomId: string, socketId: string, userId: string, isExplicitLeave: boolean): void {
@@ -335,9 +373,6 @@ export class MiniGolfService implements OnModuleInit, OnModuleDestroy {
                 r.players = r.players.filter((pl) => pl.userId !== userId);
             } else {
                 p.disconnected = true;
-            }
-            if (r.actingUserId === userId && r.phase === 'playing') {
-                this.advanceTurn(r, userId);
             }
         }
         if (!this.cleanupIfEmpty(roomId)) {

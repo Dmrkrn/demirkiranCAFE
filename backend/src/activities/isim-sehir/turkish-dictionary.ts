@@ -1,12 +1,12 @@
-export type IsimSehirCategory = 'isim' | 'sehir' | 'hayvan' | 'bitki' | 'esya' | 'ulke';
+export type IsimSehirCategory = 'isim' | 'sehir_ulke' | 'hayvan' | 'bitki' | 'esya' | 'unlu';
 
 export const ISIM_SEHIR_CATEGORIES: Array<{ key: IsimSehirCategory; label: string }> = [
     { key: 'isim', label: 'İsim' },
-    { key: 'sehir', label: 'Şehir' },
+    { key: 'sehir_ulke', label: 'Ülke / Şehir' },
     { key: 'hayvan', label: 'Hayvan' },
     { key: 'bitki', label: 'Bitki' },
     { key: 'esya', label: 'Eşya' },
-    { key: 'ulke', label: 'Ülke' },
+    { key: 'unlu', label: 'Ünlü' },
 ];
 
 export const PLAYABLE_LETTERS = [
@@ -240,6 +240,61 @@ const RAW_ULKE = [
     'Zambiya', 'Zimbabve',
 ];
 
+const RAW_UNLU = [
+    // A
+    'Atatürk', 'Mustafa Kemal Atatürk', 'Ajda Pekkan', 'Aleyna Tilki', 'Arda Güler', 'Arda Turan', 'Aras Bulut İynemli', 'Acun Ilıcalı', 'Ahmet Kaya', 'Ahmet Kural', 'Aslı Enver', 'Ata Demirer', 'Alina Boz', 'Aşkın Nur Yengi', 'Ayten Alpman', 'Adele', 'Al Pacino', 'Angelina Jolie', 'Ariana Grande', 'Albert Einstein', 'Aşık Veysel', 'Aysel Gürel', 'Ali Sunal',
+    // B
+    'Barış Manço', 'Beren Saat', 'Burak Özçivit', 'Buray', 'Bülent Ersoy', 'Beyazıt Öztürk', 'Birce Akalay', 'Bergüzar Korel', 'Barış Arduç', 'Brad Pitt', 'Beyonce', 'Billie Eilish', 'Bill Gates', 'Bennu Yıldırımlar', 'Büşra Pekin', 'Berdan Mardini',
+    // C
+    'Cem Yılmaz', 'Cem Karaca', 'Candan Erçetin', 'Cansu Dere', 'Can Yaman', 'Cem Adrian', 'Cüneyt Arkın', 'Caner Erkin', 'Ceza', 'Cristiano Ronaldo', 'Ceylan Ertem', 'Can Bonomo', 'Cem Özer', 'Cengiz Kurtoğlu',
+    // Ç
+    'Çağatay Ulusoy', 'Çelik', 'Çetin Tekindor', 'Çağan Irmak', 'Çolpan İlhan', 'Çiğdem Talu', 'Çağla Şıkel', 'Çınar',
+    // D
+    'Demet Akalın', 'Demet Evgar', 'Demet Özdemir', 'Duman', 'Deniz Seki', 'Doğa Rutkay', 'Dua Lipa', 'Drake', 'Denzel Washington', 'Devrim Özkan', 'Derya Uluğ', 'Defne Samyeli',
+    // E
+    'Ebru Gündeş', 'Ezhel', 'Edis', 'Ece Seçkin', 'Edip Akbayram', 'Emel Sayın', 'Engin Akyürek', 'Engin Altan Düzyatan', 'Erkan Petekkaya', 'Erol Evgin', 'Elçin Sangu', 'Ezgi Mola', 'Eminem', 'Ed Sheeran', 'Elon Musk', 'Erkin Koray', 'Erman Toroğlu', 'Ersin Korkut', 'Eşkıya', 'Erşan Kuneri',
+    // F
+    'Fatih Terim', 'Ferdi Tayfur', 'Funda Arar', 'Feridun Düzağaç', 'Fahriye Evcen', 'Fikret Kızılok', 'Fatma Girik', 'Feyyaz Yiğit', 'Filiz Akın', 'Fırat Tanış', 'Ferzan Özpetek', 'Freddie Mercury',
+    // G
+    'Gülşen', 'Gupse Özay', 'Gökhan Türkmen', 'Gökhan Özoğuz', 'Gülben Ergen', 'Gülse Birsel', 'Gökçe Bahadır', 'Gazapizm', 'Gönül Yazar', 'Galatasaray', 'Göksel', 'Genco Erkal',
+    // H
+    'Hadise', 'Haluk Bilginer', 'Haluk Levent', 'Hande Yener', 'Hande Erçel', 'Hakan Çalhanoğlu', 'Hayko Cepkin', 'Hülya Avşar', 'Hülya Koçyiğit', 'Hakan Peker', 'Hüsnü Şenlendirici', 'Hazal Kaya', 'Hakkı Bulut', 'Hakan Taşıyan', 'Hasan Can Kaya', 'Harun Kolçak', 'Harry Styles',
+    // İ
+    'İbrahim Tatlıses', 'İrem Derici', 'İsmail YK', 'İlber Ortaylı', 'İlyas Yalçıntaş', 'İbrahim Büyükak', 'İzel', 'İskender Paydaş', 'İbrahim Kutluay', 'İcardi', 'Mauro Icardi', 'İbrahim Çelikkol', 'İlhan Şeşen', 'İsmet İnönü',
+    // K
+    'Kemal Sunal', 'Kıvanç Tatlıtuğ', 'Kenan İmirzalıoğlu', 'Kenan Doğulu', 'Kerem Bürsin', 'Kerem Aktürkoğlu', 'Koray Avcı', 'Kayahan', 'Kaan Tangöze', 'Kaan Urgancıoğlu', 'Kibariye', 'Kanye West', 'Keanu Reeves', 'Kobe Bryant', 'Katy Perry',
+    // L
+    'Levent Kırca', 'Lionel Messi', 'Lady Gaga', 'Leonardo DiCaprio', 'LeBron James', 'Leman Sam', 'Lvbel C5', 'Luka Modric',
+    // M
+    'Müslüm Gürses', 'Mabel Matiz', 'Meryem Uzerli', 'Murat Boz', 'Mustafa Sandal', 'Mustafa Ceceli', 'Mirkelam', 'Mor ve Ötesi', 'Manga', 'Motive', 'Mert Yazıcıoğlu', 'Mert Ramazan Demir', 'Mete Gazoz', 'Michael Jackson', 'Metin Akpınar', 'Mahsun Kırmızıgül', 'Melek Mosso', 'Melike Şahin', 'Merve Boluğur', 'Mesut Özil', 'Mazhar Alanson', 'Mithat Can', 'Münir Özkul',
+    // N
+    'Neşet Ertaş', 'Nazan Öncel', 'Nilüfer', 'Nil Karaibrahimgil', 'Nurgül Yeşilçay', 'Nuri Bilge Ceylan', 'Neco', 'Neslihan Atagül', 'Nejat İşler', 'Norm Ender', 'Nazım Hikmet', 'Nükhet Duru', 'Neymar', 'Nicola Tesla', 'Nikola Tesla',
+    // O
+    'Orhan Gencebay', 'Oğuzhan Koç', 'Okan Bayülgen', 'Onur Akın', 'Olgun Şimşek', 'Oktay Kaynarca', 'Ozan Doğulu', 'Orhan Pamuk', 'Osman Sonant', 'Ozan Güven', 'Oğuz Atay',
+    // Ö
+    'Özcan Deniz', 'Özgün', 'Öykü Gürman', 'Öykü Karayel', 'Özge Özpirinçci', 'Özlem Tekin', 'Önder Şahin', 'Özdemir Asaf', 'Özgü Namal',
+    // P
+    'Pelin Karahan', 'Pinhani', 'Pınar Deniz', 'Polat Alemdar', 'Perihan Savaş', 'Peker Açıkalın', 'Pele',
+    // R
+    'Rihanna', 'Rafet El Roman', 'Recep Tayyip Erdoğan', 'Robert De Niro', 'Rober Hatemo', 'Rasim Öztekin', 'Reynmen', 'Rıza Kocaoğlu', 'Reha Muhtar', 'Rüştiye', 'Rüştü Reçber',
+    // S
+    'Sezen Aksu', 'Sertab Erener', 'Sagopa Kajmer', 'Sıla', 'Simge', 'Serdar Ortaç', 'Serenay Sarıkaya', 'Selda Bağcan', 'Semicenk', 'Sefo', 'Sibel Can', 'Serhat Teoman', 'Sinan Akçıl', 'Sunay Akın', 'Serkan Keskin', 'Selçuk Yöntem', 'Shakira', 'Selena Gomez', 'Sergen Yalçın',
+    // Ş
+    'Şener Şen', 'Şebnem Ferah', 'Şahan Gökbakar', 'Şevval Sam', 'Şevket Çoruh', 'Şehinşah', 'Şenol Güneş', 'Şükrü Özyıldız', 'Şenay Gürler', 'Şoray Uzun',
+    // T
+    'Tarkan', 'Teoman', 'Türkan Şoray', 'Tarık Akan', 'Tolga Çevik', 'Tuğba Yurt', 'Tuba Büyüküstün', 'Tan Taşçı', 'Taylor Swift', 'Tom Cruise', 'Tom Hanks', 'Tanju Çolak', 'Tamer Karadağlı', 'Tolgahan Sayışman', 'Tuncel Kurtiz', 'Timuçin Esen',
+    // U
+    'Uğur Yücel', 'Uzi', 'Umut Kuzey', 'Uraz Kaygılaroğlu', 'Ufuk Beydemir', 'Ufuk Özkan', 'Uğur Dündar', 'Uğurhan', 'Usain Bolt',
+    // Ü
+    'Ümit Besen', 'Ümit Yaşar Oğuzcan', 'Ünal Aysal', 'Ümit Sayın', 'Ümit Davala',
+    // V
+    'Volkan Konak', 'Volkan Demirel', 'Vahide Perçin', 'Vedat Milor', 'Vega', 'Victor Osimhen', 'Vincent Aboubakar',
+    // Y
+    'Yıldız Tilbe', 'Yalın', 'Yılmaz Erdoğan', 'Yılmaz Güney', 'Yüksek Sadakat', 'Yaşar', 'Yıldız Kenter', 'Yonca Evcimik', 'Yavuz Bingöl', 'Yusuf Dikeç', 'Yusuf Yazıcı', 'Yiğit Özşener',
+    // Z
+    'Zeki Müren', 'Zeynep Bastık', 'Zülfü Livaneli', 'Zerrin Özer', 'Zafer Algöz', 'Ziya Gökalp', 'Zinedine Zidane', 'Zlatan Ibrahimovic', 'Ziynet Sali',
+];
+
 function buildSet(words: string[]): Set<string> {
     const s = new Set<string>();
     for (const w of words) {
@@ -251,11 +306,11 @@ function buildSet(words: string[]): Set<string> {
 
 export const TURKISH_DICTIONARY: Record<IsimSehirCategory, Set<string>> = {
     isim: buildSet(RAW_ISIM),
-    sehir: buildSet(RAW_SEHIR),
+    sehir_ulke: buildSet([...RAW_SEHIR, ...RAW_ULKE]),
     hayvan: buildSet(RAW_HAYVAN),
     bitki: buildSet(RAW_BITKI),
     esya: buildSet(RAW_ESYA),
-    ulke: buildSet(RAW_ULKE),
+    unlu: buildSet(RAW_UNLU),
 };
 
 export type ValidationStatus = 'empty' | 'auto_accept' | 'auto_reject' | 'pending_vote';

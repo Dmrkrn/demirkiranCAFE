@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Avatar } from '../../components/Avatar';
 import { isPokerSfxMuted, playCheckSfx, playChipSfx, playFoldSfx, playWinSfx, setPokerSfxMuted } from '../poker/pokerSfx';
+import { useActivityFullscreen } from '../shared/useActivityFullscreen';
+import '../shared/activities-shared.css';
 import './MiniGolfActivity.css';
 
 interface GolfRect { x: number; y: number; w: number; h: number; }
+interface GolfMovingWall extends GolfRect { dx: number; dy: number; periodMs: number; phaseOffset?: number; }
 interface GolfBumper { x: number; y: number; r: number; }
 interface GolfBoost { x: number; y: number; w: number; h: number; ax: number; ay: number; }
 
@@ -16,6 +19,7 @@ interface GolfCourse {
     start: { x: number; y: number };
     cup: { x: number; y: number; r: number };
     walls: GolfRect[];
+    movingWalls?: GolfMovingWall[];
     sand: GolfRect[];
     water: GolfRect[];
     bumpers: GolfBumper[];
@@ -28,6 +32,8 @@ interface GolfPlayer {
     color: string;
     x: number;
     y: number;
+    vx: number;
+    vy: number;
     holed: boolean;
     holeStrokes: number;
     scores: number[];
@@ -42,17 +48,29 @@ interface GolfSnapshot {
     holeIndex: number;
     totalHoles: number;
     course: GolfCourse;
+    elapsedMs: number;
+    holeDeadline: number | null;
+    rushTriggered: boolean;
     players: GolfPlayer[];
-    actingUserId: string | null;
-    turnDeadline: number | null;
 }
 
-interface ShotAnim {
-    playerId: string;
+interface Particle {
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    life: number;
+    maxLife: number;
     color: string;
-    points: Array<[number, number]>;
-    startTime: number;
-    durationMs: number;
+    r: number;
+}
+
+interface Shockwave {
+    x: number;
+    y: number;
+    r: number;
+    life: number;
+    color: string;
 }
 
 interface MiniGolfActivityProps {
@@ -74,10 +92,16 @@ export function MiniGolfActivity({
     onBackToHub,
     onExit,
 }: MiniGolfActivityProps) {
+    const rootRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
-    const animRef = useRef<ShotAnim | null>(null);
-    const dragRef = useRef<{ active: boolean; x: number; y: number } | null>(null);
+    const { isFullscreen, toggleFullscreen } = useActivityFullscreen(rootRef);
+
     const stateRef = useRef<GolfSnapshot | null>(null);
+    const lastTickAtRef = useRef<number>(performance.now());
+    const dragRef = useRef<{ active: boolean; x: number; y: number } | null>(null);
+    const particlesRef = useRef<Particle[]>([]);
+    const shockwavesRef = useRef<Shockwave[]>([]);
+    const trailsRef = useRef<Record<string, Array<{ x: number; y: number }>>>({});
 
     const [state, setState] = useState<GolfSnapshot | null>(null);
     const [showScorecard, setShowScorecard] = useState(false);
@@ -85,242 +109,405 @@ export function MiniGolfActivity({
     const [sfxMuted, setSfxMuted] = useState<boolean>(() => isPokerSfxMuted());
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-    stateRef.current = state;
+    const spawnParticles = (x: number, y: number, color: string, count: number, speed = 140) => {
+        for (let i = 0; i < count; i++) {
+            const ang = Math.random() * Math.PI * 2;
+            const spd = speed * (0.35 + Math.random() * 0.75);
+            particlesRef.current.push({
+                x, y,
+                vx: Math.cos(ang) * spd,
+                vy: Math.sin(ang) * spd,
+                life: 0,
+                maxLife: 0.35 + Math.random() * 0.35,
+                color,
+                r: 2 + Math.random() * 2.5,
+            });
+        }
+    };
 
     const showErr = (m: string) => {
         setErrorMsg(m);
-        setTimeout(() => setErrorMsg((c) => (c === m ? null : c)), 3000);
+        setTimeout(() => setErrorMsg((c) => (c === m ? null : c)), 2600);
     };
 
     useEffect(() => {
         if (!socket) return;
         const handleState = (next: GolfSnapshot) => {
+            stateRef.current = next;
+            lastTickAtRef.current = performance.now();
             setState(next);
+            if (next.phase === 'playing') trailsRef.current = {};
             if (next.phase === 'finished') playWinSfx();
         };
-        const handleShotAnim = (payload: any) => {
-            const pts: Array<[number, number]> = payload.points || [];
-            if (pts.length > 1) {
-                animRef.current = {
-                    playerId: payload.playerId,
-                    color: payload.color,
-                    points: pts,
-                    startTime: performance.now(),
-                    durationMs: Math.min(1800, Math.max(450, pts.length * 24)),
-                };
+
+        const handleTick = (payload: any) => {
+            const curr = stateRef.current;
+            if (!curr) return;
+            const updatedPlayers = curr.players.map((p) => {
+                const inc = payload.players.find((u: any) => u.userId === p.userId);
+                return inc ? { ...p, ...inc } : p;
+            });
+            const merged: GolfSnapshot = {
+                ...curr,
+                elapsedMs: payload.elapsedMs,
+                holeDeadline: payload.holeDeadline,
+                rushTriggered: payload.rushTriggered,
+                players: updatedPlayers,
+            };
+            stateRef.current = merged;
+            lastTickAtRef.current = performance.now();
+
+            // Efekt ve ses tetikleyicileri
+            const evs: Array<{ type: string; x: number; y: number }> = payload.events || [];
+            let playedWall = false;
+            for (const ev of evs) {
+                if (ev.type === 'hole') {
+                    playWinSfx();
+                    spawnParticles(ev.x, ev.y, '#facc15', 22, 190);
+                    spawnParticles(ev.x, ev.y, '#4ade80', 14, 150);
+                    shockwavesRef.current.push({ x: ev.x, y: ev.y, r: 10, life: 0, color: '#facc15' });
+                } else if (ev.type === 'splash') {
+                    playFoldSfx();
+                    spawnParticles(ev.x, ev.y, '#7dd3fc', 18, 160);
+                    shockwavesRef.current.push({ x: ev.x, y: ev.y, r: 8, life: 0, color: '#38bdf8' });
+                } else if (ev.type === 'bumper') {
+                    playChipSfx();
+                    spawnParticles(ev.x, ev.y, '#f472b6', 10, 140);
+                    shockwavesRef.current.push({ x: ev.x, y: ev.y, r: 22, life: 0, color: '#ec4899' });
+                } else if (ev.type === 'ball') {
+                    playChipSfx();
+                    spawnParticles(ev.x, ev.y, '#fef08a', 8, 120);
+                } else if (ev.type === 'wall' && !playedWall) {
+                    playedWall = true;
+                    spawnParticles(ev.x, ev.y, '#e2e8f0', 4, 80);
+                }
             }
-            if (payload.holed) playWinSfx();
-            else if (payload.splashed) playFoldSfx();
-            else if (payload.bounced) playChipSfx();
-            else playCheckSfx();
+
+            setState(merged);
         };
+
         socket.on('minigolf:state', handleState);
-        socket.on('minigolf:shot-anim', handleShotAnim);
+        socket.on('minigolf:tick', handleTick);
         socket.emit('minigolf:join', { roomId, userId, displayName }, (res: any) => {
             if (res?.snapshot) handleState(res.snapshot);
         });
         return () => {
             socket.off('minigolf:state', handleState);
-            socket.off('minigolf:shot-anim', handleShotAnim);
+            socket.off('minigolf:tick', handleTick);
             socket.emit('minigolf:leave-view');
         };
     }, [socket, roomId, userId, displayName]);
 
     useEffect(() => {
-        const dl = state?.turnDeadline;
+        const dl = state?.holeDeadline;
         if (!dl) { setRemainingSec(0); return; }
         const tick = () => setRemainingSec(Math.max(0, Math.ceil((dl - Date.now()) / 1000)));
         tick();
         const id = window.setInterval(tick, 200);
         return () => window.clearInterval(id);
-    }, [state?.turnDeadline]);
+    }, [state?.holeDeadline]);
 
-    // 60fps Canvas Render Loop
+    // 60fps Yüksek Kalite Canvas Render + Yumuşak İnterpolasyon
     useEffect(() => {
         let rafId = 0;
+        let lastFrame = performance.now();
+
         const draw = (now: number) => {
+            const frameDt = Math.min(0.05, (now - lastFrame) / 1000);
+            lastFrame = now;
             const canvas = canvasRef.current;
             const snap = stateRef.current;
+
             if (canvas && snap) {
                 const ctx = canvas.getContext('2d');
                 if (ctx) {
                     const c = snap.course;
+                    const dtSinceTick = Math.min(0.05, (now - lastTickAtRef.current) / 1000);
+                    const elapsedMs = snap.elapsedMs + dtSinceTick * 1000;
+
                     ctx.clearRect(0, 0, c.width, c.height);
 
-                    // Damalı çim zemin
-                    const tile = 40;
+                    // Damalı çim doku
+                    const tile = 42;
                     for (let y = 0; y < c.height; y += tile) {
                         for (let x = 0; x < c.width; x += tile) {
-                            ctx.fillStyle = ((x / tile + y / tile) % 2 === 0) ? '#1f7a53' : '#1b6d4a';
+                            ctx.fillStyle = ((x / tile + y / tile) % 2 === 0) ? '#218358' : '#1b734d';
                             ctx.fillRect(x, y, tile, tile);
                         }
                     }
 
-                    // Kum alanları
+                    // Hafif vinyet
+                    const vig = ctx.createRadialGradient(c.width / 2, c.height / 2, 180, c.width / 2, c.height / 2, 520);
+                    vig.addColorStop(0, 'rgba(255,255,255,0.04)');
+                    vig.addColorStop(1, 'rgba(0,0,0,0.28)');
+                    ctx.fillStyle = vig;
+                    ctx.fillRect(0, 0, c.width, c.height);
+
+                    // Kum havuzları
                     for (const s of c.sand) {
-                        ctx.fillStyle = '#e5c17d';
+                        ctx.fillStyle = '#e6c580';
                         ctx.beginPath();
-                        ctx.roundRect(s.x, s.y, s.w, s.h, 14);
+                        ctx.roundRect(s.x, s.y, s.w, s.h, 16);
                         ctx.fill();
-                        ctx.strokeStyle = '#c49b50';
-                        ctx.lineWidth = 2;
+                        ctx.strokeStyle = '#c4984c';
+                        ctx.lineWidth = 3;
                         ctx.stroke();
                     }
 
-                    // Su alanları
+                    // Su alanları (dalgalı)
                     for (const w of c.water) {
-                        const wave = Math.sin(now / 500) * 6;
-                        ctx.fillStyle = '#0ea5e9';
+                        ctx.save();
+                        ctx.fillStyle = '#0284c7';
                         ctx.beginPath();
-                        ctx.roundRect(w.x, w.y, w.w, w.h, 12);
+                        ctx.roundRect(w.x, w.y, w.w, w.h, 14);
                         ctx.fill();
-                        ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+                        ctx.clip();
+                        ctx.strokeStyle = 'rgba(186,230,253,0.38)';
+                        ctx.lineWidth = 2.5;
+                        for (let r = 0; r < 3; r++) {
+                            const wy = w.y + 24 + r * 32;
+                            const shift = Math.sin(now / 420 + r) * 14;
+                            ctx.beginPath();
+                            ctx.moveTo(w.x + 8 + shift, wy);
+                            ctx.quadraticCurveTo(w.x + w.w * 0.5 + shift, wy - 7, w.x + w.w - 8 + shift, wy);
+                            ctx.stroke();
+                        }
+                        ctx.restore();
+                        ctx.strokeStyle = '#38bdf8';
                         ctx.lineWidth = 2;
                         ctx.beginPath();
-                        ctx.moveTo(w.x + 14, w.y + w.h * 0.4 + wave * 0.25);
-                        ctx.lineTo(w.x + w.w - 14, w.y + w.h * 0.4 - wave * 0.25);
+                        ctx.roundRect(w.x, w.y, w.w, w.h, 14);
                         ctx.stroke();
                     }
 
                     // Hızlandırıcı pedler
                     for (const bp of c.boosts) {
-                        ctx.fillStyle = 'rgba(250, 204, 21, 0.28)';
-                        ctx.fillRect(bp.x, bp.y, bp.w, bp.h);
+                        ctx.fillStyle = 'rgba(250, 204, 21, 0.25)';
+                        ctx.beginPath();
+                        ctx.roundRect(bp.x, bp.y, bp.w, bp.h, 8);
+                        ctx.fill();
                         ctx.strokeStyle = '#facc15';
                         ctx.lineWidth = 2;
-                        ctx.strokeRect(bp.x, bp.y, bp.w, bp.h);
-                        ctx.fillStyle = '#fef08a';
-                        ctx.font = 'bold 18px sans-serif';
+                        ctx.stroke();
+                        ctx.fillStyle = `rgba(254, 240, 138, ${0.65 + 0.35 * Math.sin(now / 150)})`;
+                        ctx.font = 'bold 20px sans-serif';
                         ctx.textAlign = 'center';
                         ctx.textBaseline = 'middle';
-                        const arrow = bp.ax > 0 ? '»' : bp.ax < 0 ? '«' : bp.ay < 0 ? '▲' : '▼';
+                        const arrow = bp.ax > 0.3 ? '»' : bp.ax < -0.3 ? '«' : bp.ay < 0 ? '▲' : '▼';
                         ctx.fillText(arrow, bp.x + bp.w / 2, bp.y + bp.h / 2);
                     }
 
-                    // Dış bordür duvarlar
-                    ctx.strokeStyle = '#5c4028';
+                    // Dış ahşap bordür
+                    ctx.strokeStyle = '#4a311e';
                     ctx.lineWidth = 32;
                     ctx.strokeRect(0, 0, c.width, c.height);
-                    ctx.strokeStyle = '#8b623d';
-                    ctx.lineWidth = 6;
+                    ctx.strokeStyle = '#8b5e3c';
+                    ctx.lineWidth = 5;
                     ctx.strokeRect(14, 14, c.width - 28, c.height - 28);
 
-                    // İç duvarlar
+                    // İç sabit duvarlar
                     for (const wall of c.walls) {
-                        ctx.fillStyle = '#4a321f';
+                        ctx.fillStyle = 'rgba(0,0,0,0.28)';
+                        ctx.beginPath();
+                        ctx.roundRect(wall.x + 4, wall.y + 5, wall.w, wall.h, 6);
+                        ctx.fill();
+
+                        ctx.fillStyle = '#5c3c24';
                         ctx.beginPath();
                         ctx.roundRect(wall.x, wall.y, wall.w, wall.h, 6);
                         ctx.fill();
-                        ctx.strokeStyle = '#8b623d';
+                        ctx.strokeStyle = '#a47148';
                         ctx.lineWidth = 2;
                         ctx.stroke();
                     }
 
-                    // Pinball Tamponları
-                    for (const b of c.bumpers) {
+                    // Hareketli engeller
+                    for (const mw of c.movingWalls || []) {
+                        const phase = ((elapsedMs / mw.periodMs) + (mw.phaseOffset || 0)) * Math.PI * 2;
+                        const off = Math.sin(phase);
+                        const mx = mw.x + mw.dx * off;
+                        const my = mw.y + mw.dy * off;
+                        ctx.fillStyle = '#ea580c';
                         ctx.beginPath();
-                        ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
-                        ctx.fillStyle = '#ec4899';
+                        ctx.roundRect(mx, my, mw.w, mw.h, 6);
                         ctx.fill();
-                        ctx.lineWidth = 4;
-                        ctx.strokeStyle = '#fbcfe8';
+                        ctx.strokeStyle = '#fed7aa';
+                        ctx.lineWidth = 2.5;
                         ctx.stroke();
                     }
 
-                    // Tee (Başlangıç noktası)
+                    // Pinball tamponları
+                    for (const b of c.bumpers) {
+                        const grad = ctx.createRadialGradient(b.x - 5, b.y - 5, 3, b.x, b.y, b.r);
+                        grad.addColorStop(0, '#fbcfe8');
+                        grad.addColorStop(0.55, '#ec4899');
+                        grad.addColorStop(1, '#9d174d');
+                        ctx.beginPath();
+                        ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+                        ctx.fillStyle = grad;
+                        ctx.fill();
+                        ctx.lineWidth = 3;
+                        ctx.strokeStyle = '#fff';
+                        ctx.stroke();
+                    }
+
+                    // Şok dalgaları
+                    shockwavesRef.current = shockwavesRef.current.filter((sw) => {
+                        sw.life += frameDt;
+                        if (sw.life > 0.45) return false;
+                        const p = sw.life / 0.45;
+                        ctx.strokeStyle = sw.color;
+                        ctx.globalAlpha = 1 - p;
+                        ctx.lineWidth = 3 * (1 - p);
+                        ctx.beginPath();
+                        ctx.arc(sw.x, sw.y, sw.r + p * 38, 0, Math.PI * 2);
+                        ctx.stroke();
+                        ctx.globalAlpha = 1;
+                        return true;
+                    });
+
+                    // Tee
                     ctx.beginPath();
-                    ctx.arc(c.start.x, c.start.y, 13, 0, Math.PI * 2);
-                    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+                    ctx.arc(c.start.x, c.start.y, 18, 0, Math.PI * 2);
+                    ctx.fillStyle = 'rgba(255,255,255,0.16)';
                     ctx.fill();
 
                     // Delik & Bayrak
                     ctx.beginPath();
                     ctx.arc(c.cup.x, c.cup.y, c.cup.r, 0, Math.PI * 2);
-                    ctx.fillStyle = '#0f172a';
+                    ctx.fillStyle = '#090e1a';
                     ctx.fill();
-                    ctx.strokeStyle = '#fff';
-                    ctx.lineWidth = 2;
+                    ctx.strokeStyle = '#f8fafc';
+                    ctx.lineWidth = 2.5;
                     ctx.stroke();
 
                     ctx.strokeStyle = '#f8fafc';
-                    ctx.lineWidth = 2.5;
+                    ctx.lineWidth = 3;
                     ctx.beginPath();
                     ctx.moveTo(c.cup.x, c.cup.y);
-                    ctx.lineTo(c.cup.x, c.cup.y - 36);
+                    ctx.lineTo(c.cup.x, c.cup.y - 38);
                     ctx.stroke();
+                    const waveFlag = Math.sin(now / 260) * 3;
                     ctx.fillStyle = '#ef4444';
                     ctx.beginPath();
-                    ctx.moveTo(c.cup.x, c.cup.y - 36);
-                    ctx.lineTo(c.cup.x + 22, c.cup.y - 28);
-                    ctx.lineTo(c.cup.x, c.cup.y - 20);
+                    ctx.moveTo(c.cup.x, c.cup.y - 38);
+                    ctx.lineTo(c.cup.x + 24, c.cup.y - 30 + waveFlag);
+                    ctx.lineTo(c.cup.x, c.cup.y - 21);
                     ctx.fill();
 
-                    // Aktif top animasyonu
-                    const anim = animRef.current;
-                    let animPos: { playerId: string; x: number; y: number } | null = null;
-                    if (anim) {
-                        const t = Math.min(1, (now - anim.startTime) / anim.durationMs);
-                        const idx = Math.min(anim.points.length - 1, Math.floor(t * (anim.points.length - 1)));
-                        animPos = { playerId: anim.playerId, x: anim.points[idx][0], y: anim.points[idx][1] };
-                        if (t >= 1) animRef.current = null;
-                    }
-
-                    // Oyuncu topları
+                    // Toplar + izler
                     for (const p of snap.players) {
-                        if (p.holed && (!animPos || animPos.playerId !== p.userId)) continue;
-                        const bx = animPos?.playerId === p.userId ? animPos.x : p.x;
-                        const by = animPos?.playerId === p.userId ? animPos.y : p.y;
-                        const isActing = snap.phase === 'playing' && snap.actingUserId === p.userId;
+                        if (p.holed || p.disconnected) continue;
+                        const spd = Math.hypot(p.vx, p.vy);
+                        const bx = p.x + p.vx * dtSinceTick * (spd > 1 ? 0.85 : 0);
+                        const by = p.y + p.vy * dtSinceTick * (spd > 1 ? 0.85 : 0);
 
-                        if (isActing) {
+                        if (!trailsRef.current[p.userId]) trailsRef.current[p.userId] = [];
+                        const tr = trailsRef.current[p.userId];
+                        if (spd > 25) {
+                            tr.push({ x: bx, y: by });
+                            if (tr.length > 10) tr.shift();
+                        } else if (tr.length > 0) {
+                            tr.shift();
+                        }
+                        if (tr.length > 1) {
+                            ctx.strokeStyle = p.color;
+                            ctx.globalAlpha = 0.35;
+                            ctx.lineWidth = 6;
+                            ctx.lineCap = 'round';
                             ctx.beginPath();
-                            ctx.arc(bx, by, 14 + Math.sin(now / 180) * 2, 0, Math.PI * 2);
+                            ctx.moveTo(tr[0].x, tr[0].y);
+                            for (let k = 1; k < tr.length; k++) ctx.lineTo(tr[k].x, tr[k].y);
+                            ctx.stroke();
+                            ctx.globalAlpha = 1;
+                        }
+
+                        // Gölge
+                        ctx.beginPath();
+                        ctx.ellipse(bx + 2, by + 4, 10, 7, 0, 0, Math.PI * 2);
+                        ctx.fillStyle = 'rgba(0,0,0,0.32)';
+                        ctx.fill();
+
+                        // Kendi topun etrafında ince parıltı
+                        if (p.userId === userId && spd < 12) {
+                            ctx.beginPath();
+                            ctx.arc(bx, by, 14 + Math.sin(now / 190) * 2, 0, Math.PI * 2);
                             ctx.strokeStyle = 'rgba(255,255,255,0.75)';
                             ctx.lineWidth = 2;
                             ctx.stroke();
                         }
 
+                        // Top
                         ctx.beginPath();
-                        ctx.arc(bx, by, 9, 0, Math.PI * 2);
+                        ctx.arc(bx, by, 10, 0, Math.PI * 2);
                         ctx.fillStyle = p.color;
                         ctx.fill();
                         ctx.lineWidth = 2;
                         ctx.strokeStyle = '#0f172a';
                         ctx.stroke();
 
-                        ctx.fillStyle = '#ffffff';
+                        ctx.beginPath();
+                        ctx.arc(bx - 3, by - 3, 2.8, 0, Math.PI * 2);
+                        ctx.fillStyle = 'rgba(255,255,255,0.65)';
+                        ctx.fill();
+
+                        ctx.fillStyle = '#fff';
                         ctx.font = 'bold 11px sans-serif';
                         ctx.textAlign = 'center';
-                        ctx.fillText(p.displayName.slice(0, 10), bx, by - 14);
+                        ctx.shadowColor = 'rgba(0,0,0,0.8)';
+                        ctx.shadowBlur = 4;
+                        ctx.fillText(p.displayName.slice(0, 10), bx, by - 15);
+                        ctx.shadowBlur = 0;
                     }
 
-                    // Sapan (Slingshot) nişan çizgisi
+                    // Parçacıklar
+                    particlesRef.current = particlesRef.current.filter((pt) => {
+                        pt.life += frameDt;
+                        if (pt.life >= pt.maxLife) return false;
+                        pt.x += pt.vx * frameDt;
+                        pt.y += pt.vy * frameDt;
+                        pt.vx *= 0.94;
+                        pt.vy *= 0.94;
+                        ctx.globalAlpha = 1 - pt.life / pt.maxLife;
+                        ctx.fillStyle = pt.color;
+                        ctx.beginPath();
+                        ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2);
+                        ctx.fill();
+                        ctx.globalAlpha = 1;
+                        return true;
+                    });
+
+                    // Sapan nişan çizgisi (eş zamanlı — topun duruyorsa hemen vur!)
                     const drag = dragRef.current;
-                    if (drag?.active && snap.phase === 'playing' && snap.actingUserId === userId) {
+                    if (drag?.active && snap.phase === 'playing') {
                         const me = snap.players.find((pl) => pl.userId === userId);
-                        if (me && !me.holed) {
+                        if (me && !me.holed && Math.hypot(me.vx, me.vy) < 12) {
                             const dx = me.x - drag.x;
                             const dy = me.y - drag.y;
-                            const dist = Math.min(140, Math.sqrt(dx * dx + dy * dy));
+                            const dist = Math.min(145, Math.hypot(dx, dy));
                             const angle = Math.atan2(dy, dx);
-                            const power = dist / 140;
+                            const power = dist / 145;
 
-                            ctx.save();
-                            ctx.setLineDash([6, 6]);
-                            ctx.strokeStyle = power > 0.75 ? '#ef4444' : power > 0.45 ? '#facc15' : '#4ade80';
-                            ctx.lineWidth = 3;
+                            for (let d = 1; d <= 8; d++) {
+                                const px = me.x + Math.cos(angle) * (d * dist * 0.22);
+                                const py = me.y + Math.sin(angle) * (d * dist * 0.22);
+                                ctx.beginPath();
+                                ctx.arc(px, py, Math.max(2, 5.5 - d * 0.4), 0, Math.PI * 2);
+                                ctx.fillStyle = power > 0.75 ? '#ef4444' : power > 0.45 ? '#facc15' : '#4ade80';
+                                ctx.globalAlpha = 1 - d * 0.09;
+                                ctx.fill();
+                            }
+                            ctx.globalAlpha = 1;
+
+                            ctx.fillStyle = 'rgba(15,23,42,0.88)';
                             ctx.beginPath();
-                            ctx.moveTo(me.x, me.y);
-                            ctx.lineTo(me.x + Math.cos(angle) * (dist * 1.45), me.y + Math.sin(angle) * (dist * 1.45));
-                            ctx.stroke();
-                            ctx.restore();
-
-                            ctx.fillStyle = 'rgba(15,23,42,0.82)';
-                            ctx.fillRect(me.x - 24, me.y + 15, 48, 16);
+                            ctx.roundRect(me.x - 24, me.y + 15, 48, 17, 5);
+                            ctx.fill();
                             ctx.fillStyle = '#fef08a';
                             ctx.font = 'bold 10px sans-serif';
                             ctx.textAlign = 'center';
-                            ctx.fillText(`${Math.round(power * 100)}%`, me.x, me.y + 23);
+                            ctx.textBaseline = 'middle';
+                            ctx.fillText(`${Math.round(power * 100)}%`, me.x, me.y + 23.5);
                         }
                     }
                 }
@@ -331,7 +518,7 @@ export function MiniGolfActivity({
         return () => cancelAnimationFrame(rafId);
     }, [userId]);
 
-    const getCanvasPos = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const getCanvasPos = (e: React.PointerEvent<HTMLCanvasElement>) => {
         const canvas = canvasRef.current!;
         const rect = canvas.getBoundingClientRect();
         return {
@@ -340,42 +527,41 @@ export function MiniGolfActivity({
         };
     };
 
-    const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-        if (!state || state.phase !== 'playing' || state.actingUserId !== userId) return;
+    const me = state?.players.find((pl) => pl.userId === userId);
+    const canShoot = Boolean(state && state.phase === 'playing' && me && !me.holed && Math.hypot(me.vx, me.vy) < 12);
+    const isHost = Boolean(state && (!state.hostUserId || state.hostUserId === userId));
+    const sortedPlayers = [...(state?.players || [])].sort((a, b) => a.totalStrokes - b.totalStrokes);
+
+    const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+        if (!canShoot) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
         const pos = getCanvasPos(e);
         dragRef.current = { active: true, x: pos.x, y: pos.y };
     };
 
-    const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
         if (!dragRef.current?.active) return;
         const pos = getCanvasPos(e);
         dragRef.current = { active: true, x: pos.x, y: pos.y };
     };
 
-    const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
         const drag = dragRef.current;
         dragRef.current = null;
-        if (!drag?.active || !state || state.phase !== 'playing' || state.actingUserId !== userId) return;
-        const me = state.players.find((pl) => pl.userId === userId);
-        if (!me || me.holed) return;
+        if (!drag?.active || !me || !canShoot) return;
         const pos = getCanvasPos(e);
         const dx = me.x - pos.x;
         const dy = me.y - pos.y;
-        const dist = Math.sqrt(dx * dx + dy * dy);
+        const dist = Math.hypot(dx, dy);
         if (dist < 10) return;
-        const angle = Math.atan2(dy, dx);
-        const power = Math.min(1, dist / 140);
-        socket?.emit('minigolf:shoot', { angle, power }, (res: any) => {
+        playCheckSfx();
+        socket?.emit('minigolf:shoot', { angle: Math.atan2(dy, dx), power: Math.min(1, dist / 145) }, (res: any) => {
             if (res && res.ok === false && res.error) showErr(res.error);
         });
     };
 
-    const isHost = Boolean(state && (!state.hostUserId || state.hostUserId === userId));
-    const isMyTurn = Boolean(state && state.phase === 'playing' && state.actingUserId === userId);
-    const sortedPlayers = [...(state?.players || [])].sort((a, b) => a.totalStrokes - b.totalStrokes);
-
     return (
-        <div className="mg-root">
+        <div className="mg-root" ref={rootRef}>
             <header className="mg-topbar">
                 <div className="mg-top-left">
                     {onBackToHub && (
@@ -391,13 +577,15 @@ export function MiniGolfActivity({
                         </span>
                     )}
                     {state?.phase === 'playing' && remainingSec > 0 && (
-                        <span className={`mg-timer ${remainingSec <= 6 ? 'urgent' : ''}`}>⏱ {remainingSec}s</span>
+                        <span className={`mg-timer ${remainingSec <= 15 || state.rushTriggered ? 'urgent' : ''}`}>
+                            ⏱ {remainingSec}s {state.rushTriggered ? '(Acele!)' : ''}
+                        </span>
                     )}
                 </div>
 
                 <div className="mg-top-right">
                     <button type="button" className="mg-pill-btn" onClick={() => setShowScorecard((v) => !v)}>
-                        📊 Skor Tablosu
+                        📊 Skor
                     </button>
                     <button
                         type="button"
@@ -405,6 +593,14 @@ export function MiniGolfActivity({
                         onClick={() => { const n = !sfxMuted; setSfxMuted(n); setPokerSfxMuted(n); }}
                     >
                         {sfxMuted ? '🔇' : '🔊'}
+                    </button>
+                    <button
+                        type="button"
+                        className="act-fs-btn"
+                        onClick={toggleFullscreen}
+                        title={isFullscreen ? 'Tam ekrandan çık' : 'Tam ekran'}
+                    >
+                        {isFullscreen ? '🗗' : '⛶'}
                     </button>
                     <button type="button" className="mg-exit-btn" onClick={onExit}>
                         Aktiviteden Çık
@@ -414,13 +610,11 @@ export function MiniGolfActivity({
 
             {errorMsg && <div className="mg-toast">⚠️ {errorMsg}</div>}
 
-            {/* Oyuncu şeridi (Konuşma halkalı) */}
             <div className="mg-players-strip">
                 {state?.players.map((p) => {
                     const speaking = Boolean(speakingMap[p.userId] || speakingMap[p.displayName]);
-                    const acting = state.phase === 'playing' && state.actingUserId === p.userId;
                     return (
-                        <div key={p.userId} className={`mg-player-chip ${acting ? 'acting' : ''}`}>
+                        <div key={p.userId} className={`mg-player-chip ${p.holed ? 'holed' : ''}`}>
                             <span className="mg-ball-swatch" style={{ background: p.color }} />
                             <div className={`mg-avatar-ring ${speaking ? 'is-speaking' : ''}`}>
                                 <Avatar name={p.displayName} size="sm" />
@@ -428,7 +622,7 @@ export function MiniGolfActivity({
                             <span className="mg-p-name">
                                 {p.displayName} {state.hostUserId === p.userId ? '👑' : ''}
                             </span>
-                            <span className="mg-p-score">{p.totalStrokes} vuruş</span>
+                            <span className="mg-p-score">{p.totalStrokes} ({p.holeStrokes})</span>
                             {p.holed && state.phase === 'playing' && <span>🏁</span>}
                         </div>
                     );
@@ -439,26 +633,29 @@ export function MiniGolfActivity({
                 <div className="mg-canvas-wrap">
                     <canvas
                         ref={canvasRef}
-                        width={800}
-                        height={480}
-                        className={`mg-canvas ${isMyTurn ? 'aiming' : ''}`}
-                        onMouseDown={handleMouseDown}
-                        onMouseMove={handleMouseMove}
-                        onMouseUp={handleMouseUp}
-                        onMouseLeave={() => { dragRef.current = null; }}
+                        width={840}
+                        height={500}
+                        className={`mg-canvas ${canShoot ? 'aiming' : ''}`}
+                        onPointerDown={handlePointerDown}
+                        onPointerMove={handlePointerMove}
+                        onPointerUp={handlePointerUp}
+                        onPointerCancel={() => { dragRef.current = null; }}
                     />
 
                     {state?.phase === 'lobby' && (
                         <div className="mg-overlay">
                             <div className="mg-overlay-card">
-                                <h2>⛳ Putt Party Mini Golf (9 Delik)</h2>
-                                <p>Sıra sana geldiğinde topu geriye doğru çekip bırakarak vur! Kum yavaşlatır, su +1 ceza verir, pembe tamponlar fırlatır.</p>
+                                <h2>⛳ Eş Zamanlı Mini Golf (9 Delik)</h2>
+                                <p>
+                                    Sıra bekleme yok! Herkes aynı anda vurur, toplar birbirine çarpar!
+                                    Hareketli kapılara, pembe tamponlara ve suya dikkat.
+                                </p>
                                 {isHost ? (
                                     <button type="button" className="mg-btn primary" onClick={() => socket?.emit('minigolf:start')}>
                                         👑 Oyunu Başlat
                                     </button>
                                 ) : (
-                                    <span className="mg-wait">Oda sahibinin oyunu başlatması bekleniyor...</span>
+                                    <span className="mg-wait">Oyun sahibinin başlatması bekleniyor...</span>
                                 )}
                             </div>
                         </div>
@@ -480,7 +677,7 @@ export function MiniGolfActivity({
                                 <div className="mg-podium">
                                     {sortedPlayers.map((p, idx) => (
                                         <div key={p.userId} className="mg-podium-row">
-                                            <span>#{idx + 1}</span>
+                                            <span>{idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`}</span>
                                             <span className="mg-ball-swatch" style={{ background: p.color }} />
                                             <strong>{p.displayName}</strong>
                                             <span>{p.totalStrokes} vuruş</span>
@@ -528,11 +725,11 @@ export function MiniGolfActivity({
             </main>
 
             <footer className="mg-footer">
-                {isMyTurn
-                    ? '🎯 Vuruş sırası sende! Fareyle topu ters yöne çekip bırak.'
-                    : state?.phase === 'playing'
-                        ? `⏳ Sıra: ${state.players.find((p) => p.userId === state.actingUserId)?.displayName || '...'}`
-                        : '⛳ Mini Golf · 9 Delik Turnuva'}
+                {canShoot
+                    ? '🎯 Eş Zamanlı Mod · Topunu istediğin yöne geriye çekip fırlat!'
+                    : me?.holed
+                        ? '🏁 Deliğe soktun! Diğer oyuncular bekleniyor...'
+                        : '⛳ Mini Golf · Eş Zamanlı 9 Delik Turnuva'}
             </footer>
         </div>
     );

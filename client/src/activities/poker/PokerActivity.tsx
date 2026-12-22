@@ -5,6 +5,9 @@ import { isPokerSfxMuted, setPokerSfxMuted } from './pokerSfx';
 import { PokerSeat } from './PokerSeat';
 import { SettingsPopover } from './SettingsPopover';
 import { usePokerActivity } from './usePokerActivity';
+import { useActivityFullscreen } from '../shared/useActivityFullscreen';
+import { useStageScale } from '../shared/useStageScale';
+import '../shared/activities-shared.css';
 import './PokerActivity.css';
 
 interface PokerActivityProps {
@@ -36,9 +39,11 @@ export function PokerActivity({
     onExit,
 }: PokerActivityProps) {
     const rootRef = useRef<HTMLDivElement | null>(null);
+    const stageRef = useRef<HTMLElement | null>(null);
+    const { isFullscreen, toggleFullscreen } = useActivityFullscreen(rootRef);
+    const tableScale = useStageScale(stageRef, 920, 500, 12, 0.45, 1.2);
     const [sfxMuted, setSfxMuted] = useState<boolean>(() => isPokerSfxMuted());
     const [settingsOpen, setSettingsOpen] = useState(false);
-    const [isFullscreen, setIsFullscreen] = useState(false);
     const [fourColorDeck, setFourColorDeck] = useState<boolean>(() => {
         try {
             return localStorage.getItem('demirkiran-poker-4color') === 'true';
@@ -76,20 +81,6 @@ export function PokerActivity({
         setFourColorDeck(next);
         try {
             localStorage.setItem('demirkiran-poker-4color', next ? 'true' : 'false');
-        } catch { }
-    };
-
-    const toggleFullscreen = async () => {
-        const el = rootRef.current;
-        if (!el) return;
-        try {
-            if (document.fullscreenElement) {
-                await document.exitFullscreen();
-                setIsFullscreen(false);
-            } else {
-                await el.requestFullscreen();
-                setIsFullscreen(true);
-            }
         } catch { }
     };
 
@@ -218,8 +209,18 @@ export function PokerActivity({
             {errorMsg && <div className="pk-toast-error">⚠️ {errorMsg}</div>}
 
             {/* Ana Sahne / Oval Masa */}
-            <main className="pk-stage">
-                <div className="pk-table-wrap">
+            <main className="pk-stage" ref={stageRef}>
+                <div
+                    className="pk-table-wrap act-stage-scaler"
+                    style={{
+                        width: 900,
+                        height: 480,
+                        minHeight: 480,
+                        maxHeight: 'none',
+                        flexShrink: 0,
+                        transform: `scale(${tableScale})`,
+                    }}
+                >
                     <div className="pk-table-rail">
                         <div className="pk-table-felt">
                             <div className="pk-table-inner-line" />

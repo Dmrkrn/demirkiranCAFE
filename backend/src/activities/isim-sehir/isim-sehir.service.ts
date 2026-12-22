@@ -17,6 +17,7 @@ export interface IsimSehirPlayer {
     displayName: string;
     totalScore: number;
     submitted: boolean;
+    finishRank: number | null;
     disconnected: boolean;
 }
 
@@ -44,6 +45,8 @@ export interface RoundCellResult {
 export interface RoundPlayerSummary {
     userId: string;
     displayName: string;
+    finishRank: number | null;
+    speedBonus: number;
     roundScore: number;
     totalScore: number;
     cells: Record<IsimSehirCategory, RoundCellResult>;
@@ -60,6 +63,7 @@ interface IsimSehirRoom {
     usedLetters: Set<string>;
     phaseDeadline: number | null;
     fastCountdownTriggered: boolean;
+    submissionOrder: string[];
     players: Map<string, IsimSehirPlayer>;
     drafts: Map<string, Partial<Record<IsimSehirCategory, string>>>;
     viewers: Map<string, { socket: Socket; userId: string; displayName: string }>;
@@ -69,16 +73,27 @@ interface IsimSehirRoom {
     timer: NodeJS.Timeout | null;
 }
 
+export function getSpeedBonusForRank(finishRank: number | null, acceptedCount: number): number {
+    if (!finishRank || acceptedCount < 3) return 0;
+    if (finishRank === 1) return 15;
+    if (finishRank === 2) return 10;
+    if (finishRank === 3) return 5;
+    return 2;
+}
+
 export function calculateRoundScores(
     entriesByPlayer: Array<{
         userId: string;
         displayName: string;
+        finishRank?: number | null;
         validated: Record<IsimSehirCategory, { rawAnswer: string; normalized: string; accepted: boolean; source: 'auto' | 'vote' | 'empty'; reason?: string }>;
     }>,
-): Array<{ userId: string; displayName: string; roundScore: number; cells: Record<IsimSehirCategory, RoundCellResult> }> {
+): Array<{ userId: string; displayName: string; finishRank: number | null; speedBonus: number; roundScore: number; cells: Record<IsimSehirCategory, RoundCellResult> }> {
     const out = entriesByPlayer.map((p) => ({
         userId: p.userId,
         displayName: p.displayName,
+        finishRank: p.finishRank ?? null,
+        speedBonus: 0,
         roundScore: 0,
         cells: {} as Record<IsimSehirCategory, RoundCellResult>,
     }));
@@ -124,6 +139,15 @@ export function calculateRoundScores(
                 points,
             };
         }
+    }
+
+    for (let i = 0; i < out.length; i++) {
+        const acceptedCount = ISIM_SEHIR_CATEGORIES.filter(
+            ({ key }) => out[i].cells[key]?.status === 'accepted',
+        ).length;
+        const bonus = getSpeedBonusForRank(out[i].finishRank, acceptedCount);
+        out[i].speedBonus = bonus;
+        out[i].roundScore += bonus;
     }
 
     return out;
@@ -177,6 +201,7 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
                 usedLetters: new Set(),
                 phaseDeadline: null,
                 fastCountdownTriggered: false,
+                submissionOrder: [],
                 players: new Map(),
                 drafts: new Map(),
                 viewers: new Map(),
@@ -279,6 +304,7 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
                 displayName,
                 totalScore: 0,
                 submitted: false,
+                finishRank: null,
                 disconnected: false,
             });
         }
@@ -335,6 +361,7 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
                     displayName: v.displayName,
                     totalScore: 0,
                     submitted: false,
+                    finishRank: null,
                     disconnected: false,
                 });
             }
@@ -388,10 +415,12 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
         r.currentLetter = this.drawLetter(r);
         r.phase = 'writing';
         r.fastCountdownTriggered = false;
+        r.submissionOrder = [];
         r.pendingVotes = [];
         r.drafts.clear();
         for (const p of r.players.values()) {
             p.submitted = false;
+            p.finishRank = null;
             r.drafts.set(p.userId, {});
         }
         r.phaseDeadline = Date.now() + r.roundSeconds * 1000;
@@ -428,7 +457,13 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
         if (answers) {
             this.saveDraft(client, answers);
         }
-        player.submitted = true;
+        if (!player.submitted) {
+            player.submitted = true;
+            if (!r.submissionOrder.includes(userId)) {
+                r.submissionOrder.push(userId);
+            }
+            player.finishRank = r.submissionOrder.indexOf(userId) + 1;
+        }
 
         const draft = r.drafts.get(userId) || {};
         const filledCount = ISIM_SEHIR_CATEGORIES.filter(({ key }) => (draft[key] || '').trim().length >= 2).length;
@@ -556,7 +591,7 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
                     };
                 }
             }
-            return { userId: p.userId, displayName: p.displayName, validated };
+            return { userId: p.userId, displayName: p.displayName, finishRank: p.finishRank, validated };
         });
 
         const scored = calculateRoundScores(prepared);
@@ -566,6 +601,8 @@ export class IsimSehirService implements OnModuleInit, OnModuleDestroy {
             return {
                 userId: s.userId,
                 displayName: s.displayName,
+                finishRank: s.finishRank,
+                speedBonus: s.speedBonus,
                 roundScore: s.roundScore,
                 totalScore: p.totalScore,
                 cells: s.cells,

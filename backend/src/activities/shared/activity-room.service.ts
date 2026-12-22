@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 
-export type ActivityKey = 'poker' | 'blackjack' | 'isim-sehir' | 'chess' | 'minigolf';
+export type ActivityKey = 'poker' | 'blackjack' | 'roulette' | 'isim-sehir' | 'chess' | 'minigolf';
 
 export interface ActivityStatusInfo {
     active: boolean;
@@ -22,7 +22,7 @@ export interface RoomMember {
     joinedAt: number;
 }
 
-const ALL_ACTIVITIES: ActivityKey[] = ['poker', 'blackjack', 'isim-sehir', 'chess', 'minigolf'];
+const ALL_ACTIVITIES: ActivityKey[] = ['poker', 'blackjack', 'roulette', 'isim-sehir', 'chess', 'minigolf'];
 
 @Injectable()
 export class ActivityRoomService {

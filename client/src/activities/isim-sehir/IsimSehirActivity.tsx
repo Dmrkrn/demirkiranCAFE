@@ -1,9 +1,23 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Avatar } from '../../components/Avatar';
 import { playCheckSfx, playDealSfx, playTurnWarnSfx, playWinSfx, isPokerSfxMuted, setPokerSfxMuted } from '../poker/pokerSfx';
+import { useActivityFullscreen } from '../shared/useActivityFullscreen';
+import '../shared/activities-shared.css';
 import './IsimSehirActivity.css';
 
-type CategoryKey = 'isim' | 'sehir' | 'hayvan' | 'bitki' | 'esya' | 'ulke';
+type CategoryKey = 'isim' | 'sehir_ulke' | 'hayvan' | 'bitki' | 'esya' | 'unlu';
+
+const CAT_ICON: Record<CategoryKey, string> = {
+    isim: '🧑',
+    sehir_ulke: '🌍',
+    hayvan: '🦁',
+    bitki: '🌿',
+    esya: '🪑',
+    unlu: '⭐',
+};
+
+const RANK_MEDAL = (rank: number | null) =>
+    rank === 1 ? '🥇' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : rank ? `#${rank}` : '';
 
 interface Snapshot {
     roomId: string;
@@ -16,7 +30,7 @@ interface Snapshot {
     phaseDeadline: number | null;
     fastCountdownTriggered: boolean;
     categories: Array<{ key: CategoryKey; label: string }>;
-    players: Array<{ userId: string; displayName: string; totalScore: number; submitted: boolean; disconnected: boolean }>;
+    players: Array<{ userId: string; displayName: string; totalScore: number; submitted: boolean; finishRank: number | null; disconnected: boolean }>;
     myDraft: Partial<Record<CategoryKey, string>>;
     pendingVotes: Array<{
         itemId: string;
@@ -31,6 +45,8 @@ interface Snapshot {
     lastRoundResults: Array<{
         userId: string;
         displayName: string;
+        finishRank: number | null;
+        speedBonus: number;
         roundScore: number;
         totalScore: number;
         cells: Record<CategoryKey, { rawAnswer: string; status: 'empty' | 'accepted' | 'rejected'; source: 'auto' | 'vote' | 'empty'; reason?: string; points: number }>;
@@ -63,6 +79,8 @@ export function IsimSehirActivity({
     onBackToHub,
     onExit,
 }: IsimSehirActivityProps) {
+    const rootRef = useRef<HTMLDivElement | null>(null);
+    const { isFullscreen, toggleFullscreen } = useActivityFullscreen(rootRef);
     const [state, setState] = useState<Snapshot | null>(null);
     const [answers, setAnswers] = useState<Partial<Record<CategoryKey, string>>>({});
     const [remainingSec, setRemainingSec] = useState(0);
@@ -136,7 +154,7 @@ export function IsimSehirActivity({
     const catLabel = (k: CategoryKey) => state?.categories.find((c) => c.key === k)?.label || k;
 
     return (
-        <div className="ish-root">
+        <div className="ish-root" ref={rootRef}>
             <header className="ish-topbar">
                 <div className="ish-top-left">
                     {onBackToHub && (
@@ -173,6 +191,14 @@ export function IsimSehirActivity({
                     >
                         {sfxMuted ? '🔇' : '🔊'}
                     </button>
+                    <button
+                        type="button"
+                        className="act-fs-btn"
+                        onClick={toggleFullscreen}
+                        title={isFullscreen ? 'Tam ekrandan çık' : 'Tam ekran'}
+                    >
+                        {isFullscreen ? '🗗' : '⛶'}
+                    </button>
                     <button type="button" className="ish-exit-btn" onClick={onExit}>
                         Aktiviteden Çık
                     </button>
@@ -196,7 +222,9 @@ export function IsimSehirActivity({
                             </span>
                             <span className="ish-p-score">{p.totalScore}p</span>
                             {state.phase === 'writing' && (
-                                <span className="ish-p-state">{p.submitted ? '✅' : '✏️'}</span>
+                                <span className="ish-p-state">
+                                    {p.submitted ? `${RANK_MEDAL(p.finishRank)} ✅` : '✏️'}
+                                </span>
                             )}
                         </div>
                     );
@@ -209,8 +237,9 @@ export function IsimSehirActivity({
                     <div className="ish-center-card">
                         <h2>Türkçe İsim Şehir Hayvan</h2>
                         <p className="ish-desc">
-                            Yazılan kelimeler yerleşik Türkçe sözlükten otomatik kontrol edilir;
-                            sözlükte olmayan şüpheli kelimeler için 20 saniyelik hızlı oylama açılır.
+                            <strong>isimsehir.tr</strong> tarzı 6 kategori (<em>İsim, Ülke/Şehir, Hayvan, Bitki, Eşya, Ünlü</em>).
+                            İlk bitirenler hız bonusu kazanır (<strong>🥇 +15 · 🥈 +10 · 🥉 +5</strong>, en az 3 doğru).
+                            Sözlükte olmayan kelimeler 20 saniyelik oylamaya açılır.
                         </p>
 
                         <div className="ish-settings-row">
@@ -278,7 +307,7 @@ export function IsimSehirActivity({
                                         className={`ish-field ${isValidStart ? 'ok' : isWrongStart ? 'bad' : ''}`}
                                     >
                                         <span className="ish-field-label">
-                                            {cat.label}
+                                            {CAT_ICON[cat.key]} {cat.label}
                                             {isWrongStart && <small> ({state.currentLetter} ile başlamalı!)</small>}
                                         </span>
                                         <input
@@ -378,8 +407,9 @@ export function IsimSehirActivity({
                                     <tr>
                                         <th>Oyuncu</th>
                                         {state.categories.map((c) => (
-                                            <th key={c.key}>{c.label}</th>
+                                            <th key={c.key}>{CAT_ICON[c.key]} {c.label}</th>
                                         ))}
+                                        <th>Hız</th>
                                         <th>Tur</th>
                                         <th>Toplam</th>
                                     </tr>
@@ -387,7 +417,9 @@ export function IsimSehirActivity({
                                 <tbody>
                                     {state.lastRoundResults.map((row) => (
                                         <tr key={row.userId}>
-                                            <td className="ish-td-name">{row.displayName}</td>
+                                            <td className="ish-td-name">
+                                                {RANK_MEDAL(row.finishRank)} {row.displayName}
+                                            </td>
                                             {state.categories.map((c) => {
                                                 const cell = row.cells[c.key];
                                                 return (
@@ -400,6 +432,9 @@ export function IsimSehirActivity({
                                                     </td>
                                                 );
                                             })}
+                                            <td className="ish-td-speed">
+                                                {row.speedBonus > 0 ? `+${row.speedBonus}` : '—'}
+                                            </td>
                                             <td className="ish-td-round">+{row.roundScore}</td>
                                             <td className="ish-td-total">{row.totalScore}</td>
                                         </tr>

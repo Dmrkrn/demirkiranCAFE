@@ -9,6 +9,8 @@ import { ChessService } from '../chess/chess.service';
 import { ChessGateway } from '../chess/chess.gateway';
 import { MiniGolfService } from '../minigolf/minigolf.service';
 import { MiniGolfGateway } from '../minigolf/minigolf.gateway';
+import { RouletteService } from '../roulette/roulette.service';
+import { RouletteGateway } from '../roulette/roulette.gateway';
 
 @Global()
 @Module({
@@ -23,6 +25,8 @@ import { MiniGolfGateway } from '../minigolf/minigolf.gateway';
         ChessGateway,
         MiniGolfService,
         MiniGolfGateway,
+        RouletteService,
+        RouletteGateway,
     ],
     exports: [ActivityRoomService],
 })

@@ -1,6 +1,9 @@
+import { useRef } from 'react';
+import { useActivityFullscreen } from './shared/useActivityFullscreen';
+import './shared/activities-shared.css';
 import './ActivitiesHub.css';
 
-export type ActivityKey = 'poker' | 'blackjack' | 'isim-sehir' | 'chess' | 'minigolf';
+export type ActivityKey = 'poker' | 'blackjack' | 'roulette' | 'isim-sehir' | 'chess' | 'minigolf';
 
 export interface ActivityStatusInfo {
     active: boolean;
@@ -47,12 +50,20 @@ const GAME_CARDS: Array<{
         desc: 'Klasik 6 desteli kasa kuralları: Hit, Stand, Double, Split ve 3:2 Blackjack ödemesi.',
     },
     {
+        key: 'roulette',
+        title: 'Rulet (Avrupa)',
+        icon: '🎡',
+        players: '1–8 Kişi',
+        accent: 'linear-gradient(135deg, #991b1b, #b45309)',
+        desc: 'Tek sıfırlı (0–36) Avrupa çarkı, ortak bahis masası, düzine/sütun/renk bahisleri ve canlı geçmiş.',
+    },
+    {
         key: 'isim-sehir',
         title: 'İsim Şehir Hayvan',
         icon: 'A-Z',
         players: '2–12 Kişi',
         accent: 'linear-gradient(135deg, #7c3aed, #db2777)',
-        desc: 'Yerleşik Türkçe sözlükle otomatik kontrol ve şüpheli kelimeler için 20 saniyelik hızlı oylama.',
+        desc: 'Ülke/Şehir, Ünlü, hız bonusu, yerleşik Türkçe sözlük ve şüpheli kelimeler için hızlı oylama.',
     },
     {
         key: 'chess',
@@ -60,7 +71,7 @@ const GAME_CARDS: Array<{
         icon: '♞',
         players: '2 Kişi + İzleyici',
         accent: 'linear-gradient(135deg, #334155, #0f766e)',
-        desc: 'Tam kurallı satranç tahtası, legal hamle göstergeleri, terfi seçici, saat ve hamle kaydı.',
+        desc: 'Sürükle-bırak hamleler, Staunton vektör taşlar, legal hamle göstergesi, saat ve hamle kaydı.',
     },
     {
         key: 'minigolf',
@@ -68,15 +79,17 @@ const GAME_CARDS: Array<{
         icon: '⛳',
         players: '1–8 Kişi',
         accent: 'linear-gradient(135deg, #15803d, #059669)',
-        desc: 'Putt Party tarzı 9 delikli parkur: kum, su engelleri, pinball tamponlar ve hızlandırıcılar.',
+        desc: 'Eş zamanlı 9 delikli parkur: top çarpışmaları, hareketli duvarlar, su/kum engelleri ve parçacık efektleri.',
     },
 ];
 
 export function ActivitiesHub({ overview, myUserId, onSelect, onClose }: ActivitiesHubProps) {
+    const rootRef = useRef<HTMLDivElement>(null);
+    const { isFullscreen, toggleFullscreen } = useActivityFullscreen(rootRef);
     const isMeHost = Boolean(overview?.hostUserId && overview.hostUserId === myUserId);
 
     return (
-        <div className="ah-root">
+        <div ref={rootRef} className="ah-root">
             <header className="ah-header">
                 <div className="ah-title-wrap">
                     <span className="ah-icon">🎮</span>
@@ -94,6 +107,14 @@ export function ActivitiesHub({ overview, myUserId, onSelect, onClose }: Activit
                             👑 Oda Sahibi: {overview.hostDisplayName}{isMeHost ? ' (Sen)' : ''}
                         </span>
                     )}
+                    <button
+                        type="button"
+                        className="act-fs-btn"
+                        onClick={toggleFullscreen}
+                        title={isFullscreen ? 'Tam Ekrandan Çık' : 'Tam Ekran'}
+                    >
+                        {isFullscreen ? '🗗' : '⛶'}
+                    </button>
                     <button type="button" className="ah-close-btn" onClick={onClose}>
                         Sahneye Dön
                     </button>

@@ -1,0 +1,57 @@
+/* Ortak tam ekran ve küçük ekran uyum kuralları (tüm oyun modülleri) */
+.pk-root,
+.bj-root,
+.ish-root,
+.ch-root,
+.mg-root,
+.rl-root,
+.ah-root {
+    width: 100%;
+    height: 100%;
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 0;
+}
+
+.pk-root:fullscreen,
+.bj-root:fullscreen,
+.ish-root:fullscreen,
+.ch-root:fullscreen,
+.mg-root:fullscreen,
+.rl-root:fullscreen,
+.ah-root:fullscreen {
+    width: 100vw !important;
+    height: 100vh !important;
+    max-width: 100vw !important;
+    max-height: 100vh !important;
+    border-radius: 0 !important;
+}
+
+.act-fs-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.07);
+    color: #e2e8f0;
+    font-size: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+    flex-shrink: 0;
+}
+
+.act-fs-btn:hover {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.28);
+}
+
+.act-stage-scaler {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transform-origin: center center;
+    will-change: transform;
+}
