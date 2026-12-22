@@ -28,6 +28,9 @@ interface MusicPlayerProps {
     isDeafened?: boolean;
     speakerId?: string;
     onMusicVolumeChange?: (volume: number, isMuted: boolean) => void;
+    djVolume?: number;
+    djMuted?: boolean;
+    onDjVolumeChange?: (volume: number, isMuted: boolean) => void;
     isDjActive?: boolean;
     activeDjApp?: { pid: number; processName: string; title: string; active: boolean; hasAudioSession: boolean } | null;
     availableDjApps?: { pid: number; processName: string; title: string; active: boolean; hasAudioSession: boolean }[];
@@ -108,6 +111,9 @@ export function MusicPlayer({
     isDeafened = false,
     speakerId,
     onMusicVolumeChange,
+    djVolume = 100,
+    djMuted = false,
+    onDjVolumeChange,
     isDjActive = false,
     activeDjApp = null,
     availableDjApps = [],
@@ -1005,37 +1011,68 @@ export function MusicPlayer({
                         </div>
 
                         {remoteDjPeers.length > 0 && (
-                            <div className="dj-remote-list">
-                                {remoteDjPeers.map((peer) => (
-                                    <div key={peer.id} className="dj-remote-pill" title={`${peer.username}${peer.appTitle ? ' — ' + peer.appTitle : ''}`}>
-                                        <span>🎧</span>
-                                        <span>
-                                            <strong>{peer.username}</strong>
-                                            {peer.appTitle ? ` · ${peer.appTitle}` : ' müzik paylaşıyor'}
-                                        </span>
-                                    </div>
-                                ))}
-                            </div>
+                            <>
+                                <div className="dj-remote-list">
+                                    {remoteDjPeers.map((peer) => (
+                                        <div key={peer.id} className="dj-remote-pill" title={`${peer.username}${peer.appTitle ? ' — ' + peer.appTitle : ''}`}>
+                                            <span>🎧</span>
+                                            <span>
+                                                <strong>{peer.username}</strong>
+                                                {peer.appTitle ? ` · ${peer.appTitle}` : ' müzik paylaşıyor'}
+                                            </span>
+                                        </div>
+                                    ))}
+                                </div>
+                                <div className="dj-volume-row">
+                                    <span className="dj-volume-label">🎧 DJ Yayını Sesi</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => onDjVolumeChange?.(djVolume, !djMuted)}
+                                        className={`panel-ctrl-btn ${djMuted || isDeafened ? 'muted' : ''}`}
+                                        title={djMuted ? 'DJ Sesini Aç' : 'DJ Sesini Kapat'}
+                                    >
+                                        {djMuted || isDeafened || djVolume === 0 ? (
+                                            <VolumeMuteIcon size={15} />
+                                        ) : (
+                                            <VolumeIcon size={15} />
+                                        )}
+                                    </button>
+                                    <input
+                                        type="range"
+                                        min="0"
+                                        max="200"
+                                        value={djMuted ? 0 : djVolume}
+                                        onChange={(e) => onDjVolumeChange?.(parseInt(e.target.value), false)}
+                                        className="music-volume-slider"
+                                    />
+                                    <span className="volume-value">{djMuted ? 0 : djVolume}%</span>
+                                </div>
+                            </>
                         )}
 
                         {isDesktopWin ? (
                             isDjActive ? (
-                                <div className="dj-active-banner">
-                                    <div className="dj-active-info" title={activeDjApp?.title || 'Uygulama'}>
-                                        <span className="dj-active-dot" />
-                                        <span className="dj-active-name">
-                                            <strong>{activeDjApp?.title || 'Uygulama'}</strong> paylaşılıyor
-                                        </span>
+                                <>
+                                    <div className="dj-active-banner">
+                                        <div className="dj-active-info" title={activeDjApp?.title || 'Uygulama'}>
+                                            <span className="dj-active-dot" />
+                                            <span className="dj-active-name">
+                                                <strong>{activeDjApp?.title || 'Uygulama'}</strong> paylaşılıyor
+                                            </span>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            className="dj-action-btn stop"
+                                            onClick={() => onStopDj?.()}
+                                        >
+                                            <StopIcon size={12} />
+                                            <span>Durdur</span>
+                                        </button>
                                     </div>
-                                    <button
-                                        type="button"
-                                        className="dj-action-btn stop"
-                                        onClick={() => onStopDj?.()}
-                                    >
-                                        <StopIcon size={12} />
-                                        <span>Durdur</span>
-                                    </button>
-                                </div>
+                                    <div className="dj-self-tip">
+                                        💡 Uygulamanın sesini kendi bilgisayarında kıssan bile (%3+) odaya dengeli tam ses gider. Tamamen kapatma (%0).
+                                    </div>
+                                </>
                             ) : (
                                 <div className="dj-controls-row">
                                     <select

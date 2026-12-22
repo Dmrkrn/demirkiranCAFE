@@ -870,3 +870,29 @@
     font-size: 0.72rem;
     color: var(--text-muted);
 }
+
+.dj-volume-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.dj-volume-label {
+    font-size: 0.72rem;
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+
+.dj-volume-row .volume-value {
+    width: 40px;
+    text-align: right;
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+
+.dj-self-tip {
+    font-size: 0.7rem;
+    color: var(--text-muted);
+    line-height: 1.4;
+}

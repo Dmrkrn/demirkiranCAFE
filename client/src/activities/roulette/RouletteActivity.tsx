@@ -458,11 +458,11 @@ export function RouletteActivity({
     // Canvas animasyon döngüsü
     useEffect(() => {
         let rafId = 0;
-        const size = 310;
 
         const render = () => {
             const canvas = canvasRef.current;
             if (canvas) {
+                const size = Math.max(200, Math.round(canvas.clientWidth || 360));
                 const dpr = Math.min(window.devicePixelRatio || 1, 2);
                 const targetW = Math.round(size * dpr);
                 if (canvas.width !== targetW || canvas.height !== targetW) {
@@ -665,27 +665,59 @@ export function RouletteActivity({
                 </div>
             </header>
 
-            {/* Son 14 Çıkan Sayı Şeridi */}
-            <div className="rl-history-bar">
-                <span className="rl-history-label">SON SAYILAR</span>
-                <div className="rl-history-list">
-                    {snap && snap.history.length > 0 ? (
-                        snap.history.map((num, idx) => (
-                            <span
-                                key={`${num}-${idx}`}
-                                className={`rl-hist-dot col-${getNumberColor(num)} ${idx === 0 ? 'latest' : ''}`}
-                            >
-                                {num}
-                            </span>
-                        ))
-                    ) : (
-                        <span className="rl-hist-empty">Henüz çevrilmedi</span>
-                    )}
+            {/* Son 14 Çıkan Sayı + Oyuncular Şeridi */}
+            <div className="rl-subbar">
+                <div className="rl-history-group">
+                    <span className="rl-history-label">SON SAYILAR</span>
+                    <div className="rl-history-list">
+                        {snap && snap.history.length > 0 ? (
+                            snap.history.map((num, idx) => (
+                                <span
+                                    key={`${num}-${idx}`}
+                                    className={`rl-hist-dot col-${getNumberColor(num)} ${idx === 0 ? 'latest' : ''}`}
+                                >
+                                    {num}
+                                </span>
+                            ))
+                        ) : (
+                            <span className="rl-hist-empty">Henüz çevrilmedi</span>
+                        )}
+                    </div>
                 </div>
                 {error && <span className="rl-toast-err">⚠ {error}</span>}
+                {snap && snap.players.length > 0 && (
+                    <div className="rl-players-inline">
+                        {snap.players.map((p) => {
+                            const isSpeaking = Boolean(speakingMap[p.userId]);
+                            const isPlayerHost = p.userId === snap.hostUserId;
+                            return (
+                                <div
+                                    key={p.userId}
+                                    className={`rl-player-pill ${p.userId === userId ? 'me' : ''} ${p.disconnected ? 'offline' : ''}`}
+                                >
+                                    <span
+                                        className={`rl-p-avatar ${isSpeaking ? 'speaking' : ''}`}
+                                        style={{ backgroundColor: p.color }}
+                                    >
+                                        {(p.displayName || 'O').slice(0, 1).toUpperCase()}
+                                    </span>
+                                    <span className="rl-p-name">
+                                        {isPlayerHost && '👑 '}
+                                        {p.displayName}
+                                    </span>
+                                    <span className="rl-p-chips">🪙 {p.chips.toLocaleString('tr-TR')}</span>
+                                    {p.totalStaked > 0 && (
+                                        <span className="rl-p-stake">-{formatChips(p.totalStaked)}</span>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+                )}
             </div>
 
             {/* Ana Sahne: Çark + Bahis Masası */}
+            <div className="rl-stage">
             <div className="rl-main">
                 {/* Sol: Çark ve Kazanan Göstergesi */}
                 <div className="rl-wheel-col">
@@ -724,46 +756,16 @@ export function RouletteActivity({
                             </div>
                         )}
                     </div>
-
-                    {/* Oyuncu Şeridi */}
-                    <div className="rl-players-strip">
-                        {snap?.players.map((p) => {
-                            const isSpeaking = Boolean(speakingMap[p.userId]);
-                            const isPlayerHost = p.userId === snap.hostUserId;
-                            return (
-                                <div
-                                    key={p.userId}
-                                    className={`rl-player-card ${p.userId === userId ? 'me' : ''} ${p.disconnected ? 'offline' : ''}`}
-                                >
-                                    <span
-                                        className={`rl-p-avatar ${isSpeaking ? 'speaking' : ''}`}
-                                        style={{ backgroundColor: p.color }}
-                                    >
-                                        {(p.displayName || 'O').slice(0, 1).toUpperCase()}
-                                    </span>
-                                    <div className="rl-p-meta">
-                                        <span className="rl-p-name">
-                                            {isPlayerHost && '👑 '}
-                                            {p.displayName}
-                                        </span>
-                                        <span className="rl-p-chips">🪙 {p.chips.toLocaleString('tr-TR')}</span>
-                                    </div>
-                                    {p.totalStaked > 0 && (
-                                        <span className="rl-p-stake">-{formatChips(p.totalStaked)}</span>
-                                    )}
-                                </div>
-                            );
-                        })}
-                    </div>
                 </div>
 
                 {/* Sağ: Avrupa Rulet Bahis Masası */}
                 <div className="rl-board-col">
                     <div className={`rl-felt ${snap?.phase === 'betting' ? 'open' : 'locked'}`}>
-                        <div className="rl-grid-shell">
+                        <div className="rl-unified-grid">
                             {/* 0 (Yeşil) */}
                             <button
                                 type="button"
+                                style={{ gridColumn: '1', gridRow: '1 / span 3' }}
                                 className={`rl-cell rl-zero ${snap?.phase === 'payout' && isWinningBetKey('straight:0', snap.winningNumber) ? 'winner' : ''}`}
                                 onClick={() => placeBet({ kind: 'straight', number: 0 })}
                             >
@@ -772,54 +774,54 @@ export function RouletteActivity({
                             </button>
 
                             {/* 1..36 + 2:1 sütunlar */}
-                            <div className="rl-numbers-grid">
-                                {BOARD_ROWS.map((row, rowIdx) => {
-                                    const colNum = (3 - rowIdx) as 1 | 2 | 3;
-                                    const colKey = `column:${colNum}`;
-                                    return (
-                                        <React.Fragment key={rowIdx}>
-                                            {row.map((num) => {
-                                                const key = `straight:${num}`;
-                                                const isWin = snap?.phase === 'payout' && isWinningBetKey(key, snap.winningNumber);
-                                                return (
-                                                    <button
-                                                        key={num}
-                                                        type="button"
-                                                        className={`rl-cell rl-num col-${getNumberColor(num)} ${isWin ? 'winner' : ''}`}
-                                                        onClick={() => placeBet({ kind: 'straight', number: num })}
-                                                    >
-                                                        <span>{num}</span>
-                                                        {renderChipsOnCell(key)}
-                                                    </button>
-                                                );
-                                            })}
-                                            <button
-                                                type="button"
-                                                className={`rl-cell rl-col-bet ${snap?.phase === 'payout' && isWinningBetKey(colKey, snap.winningNumber) ? 'winner' : ''}`}
-                                                onClick={() => placeBet({ kind: 'column', column: colNum })}
-                                            >
-                                                <span>2:1</span>
-                                                {renderChipsOnCell(colKey)}
-                                            </button>
-                                        </React.Fragment>
-                                    );
-                                })}
-                            </div>
-                        </div>
+                            {BOARD_ROWS.map((row, rowIdx) => {
+                                const colNum = (3 - rowIdx) as 1 | 2 | 3;
+                                const colKey = `column:${colNum}`;
+                                const gridRow = String(rowIdx + 1);
+                                return (
+                                    <React.Fragment key={rowIdx}>
+                                        {row.map((num, colIdx) => {
+                                            const key = `straight:${num}`;
+                                            const isWin = snap?.phase === 'payout' && isWinningBetKey(key, snap.winningNumber);
+                                            return (
+                                                <button
+                                                    key={num}
+                                                    type="button"
+                                                    style={{ gridColumn: String(colIdx + 2), gridRow }}
+                                                    className={`rl-cell rl-num col-${getNumberColor(num)} ${isWin ? 'winner' : ''}`}
+                                                    onClick={() => placeBet({ kind: 'straight', number: num })}
+                                                >
+                                                    <span>{num}</span>
+                                                    {renderChipsOnCell(key)}
+                                                </button>
+                                            );
+                                        })}
+                                        <button
+                                            type="button"
+                                            style={{ gridColumn: '14', gridRow }}
+                                            className={`rl-cell rl-col-bet ${snap?.phase === 'payout' && isWinningBetKey(colKey, snap.winningNumber) ? 'winner' : ''}`}
+                                            onClick={() => placeBet({ kind: 'column', column: colNum })}
+                                        >
+                                            <span>2:1</span>
+                                            {renderChipsOnCell(colKey)}
+                                        </button>
+                                    </React.Fragment>
+                                );
+                            })}
 
-                        {/* Düzineler */}
-                        <div className="rl-dozens-row">
+                            {/* Düzineler */}
                             {([
                                 { d: 1 as const, label: '1–12' },
                                 { d: 2 as const, label: '13–24' },
                                 { d: 3 as const, label: '25–36' },
-                            ]).map(({ d, label }) => {
+                            ]).map(({ d, label }, idx) => {
                                 const key = `dozen:${d}`;
                                 const isWin = snap?.phase === 'payout' && isWinningBetKey(key, snap.winningNumber);
                                 return (
                                     <button
                                         key={d}
                                         type="button"
+                                        style={{ gridColumn: `${2 + idx * 4} / span 4`, gridRow: '4' }}
                                         className={`rl-cell rl-outside ${isWin ? 'winner' : ''}`}
                                         onClick={() => placeBet({ kind: 'dozen', dozen: d })}
                                     >
@@ -828,10 +830,8 @@ export function RouletteActivity({
                                     </button>
                                 );
                             })}
-                        </div>
 
-                        {/* Dış Bahisler (1:1) */}
-                        <div className="rl-even-row">
+                            {/* Dış Bahisler (1:1) */}
                             {([
                                 { bet: { kind: 'half' as const, half: 'low' as const }, label: '1–18', cls: '' },
                                 { bet: { kind: 'parity' as const, parity: 'even' as const }, label: 'ÇİFT', cls: '' },
@@ -839,13 +839,14 @@ export function RouletteActivity({
                                 { bet: { kind: 'color' as const, color: 'black' as const }, label: 'SİYAH', cls: 'col-black' },
                                 { bet: { kind: 'parity' as const, parity: 'odd' as const }, label: 'TEK', cls: '' },
                                 { bet: { kind: 'half' as const, half: 'high' as const }, label: '19–36', cls: '' },
-                            ]).map((item) => {
+                            ]).map((item, idx) => {
                                 const key = getBetKey(item.bet);
                                 const isWin = snap?.phase === 'payout' && isWinningBetKey(key, snap.winningNumber);
                                 return (
                                     <button
                                         key={key}
                                         type="button"
+                                        style={{ gridColumn: `${2 + idx * 2} / span 2`, gridRow: '5' }}
                                         className={`rl-cell rl-outside ${item.cls} ${isWin ? 'winner' : ''}`}
                                         onClick={() => placeBet(item.bet)}
                                     >
@@ -918,6 +919,7 @@ export function RouletteActivity({
                         </div>
                     </div>
                 </div>
+            </div>
             </div>
         </div>
     );

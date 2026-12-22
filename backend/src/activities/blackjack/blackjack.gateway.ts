@@ -33,8 +33,11 @@ export class BlackjackGateway {
     }
 
     @SubscribeMessage('blackjack:bet')
-    handleBet(@ConnectedSocket() client: Socket, @MessageBody() data: { amount: number; lock?: boolean }) {
-        return this.service.placeBet(client, data?.amount ?? 0, Boolean(data?.lock));
+    handleBet(
+        @ConnectedSocket() client: Socket,
+        @MessageBody() data: { amount: number; lock?: boolean; sideBets?: { perfectPairs?: number; twentyOnePlusThree?: number } },
+    ) {
+        return this.service.placeBet(client, data?.amount ?? 0, Boolean(data?.lock), data?.sideBets);
     }
 
     @SubscribeMessage('blackjack:action')

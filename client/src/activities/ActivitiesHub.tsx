@@ -3,7 +3,7 @@ import { useActivityFullscreen } from './shared/useActivityFullscreen';
 import './shared/activities-shared.css';
 import './ActivitiesHub.css';
 
-export type ActivityKey = 'poker' | 'blackjack' | 'roulette' | 'isim-sehir' | 'chess' | 'minigolf';
+export type ActivityKey = 'poker' | 'blackjack' | 'roulette' | 'isim-sehir' | 'chess' | 'minigolf' | 'uc-iki-bir';
 
 export interface ActivityStatusInfo {
     active: boolean;
@@ -80,6 +80,14 @@ const GAME_CARDS: Array<{
         players: '1–8 Kişi',
         accent: 'linear-gradient(135deg, #15803d, #059669)',
         desc: 'Eş zamanlı 9 delikli parkur: top çarpışmaları, hareketli duvarlar, su/kum engelleri ve parçacık efektleri.',
+    },
+    {
+        key: 'uc-iki-bir',
+        title: '3 - 2 - 1 Futbol',
+        icon: '⚽',
+        players: '2 Kişi + İzleyici',
+        accent: 'linear-gradient(135deg, #047857, #1d4ed8)',
+        desc: 'Sesli komutla aynı anda iki takım söyle, ortak futbolcuyu ilk bilen puanı kapsın! (Groq Whisper + Wikidata)',
     },
 ];
 

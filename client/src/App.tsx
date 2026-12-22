@@ -18,6 +18,7 @@ import { IsimSehirActivity } from './activities/isim-sehir/IsimSehirActivity';
 import { ChessActivity } from './activities/chess/ChessActivity';
 import { MiniGolfActivity } from './activities/minigolf/MiniGolfActivity';
 import { RouletteActivity } from './activities/roulette/RouletteActivity';
+import { UcIkiBirActivity } from './activities/uc-iki-bir/UcIkiBirActivity';
 import { useSpeakingMap } from './activities/shared/useSpeakingMap';
 import {
     playMuteSound,
@@ -289,15 +290,21 @@ function App() {
     } = useDjAudio();
 
     const djAudioProducerIdRef = useRef<string | null>(null);
-    const [musicBotVolume, setMusicBotVolume] = useState<number>(() => {
-        const stored = localStorage.getItem('musicBotVolume');
-        return stored ? parseInt(stored) : 70;
+    const [djVolume, setDjVolume] = useState<number>(() => {
+        const raw = localStorage.getItem('demirkiran-dj-volume');
+        if (raw === null) return 100;
+        const v = Number(raw);
+        return Number.isFinite(v) ? Math.max(0, Math.min(200, v)) : 100;
     });
-    const [musicBotMuted, setMusicBotMuted] = useState<boolean>(false);
+    const [djMuted, setDjMuted] = useState<boolean>(false);
 
-    const handleMusicVolumeChange = useCallback((volume: number, muted: boolean) => {
-        setMusicBotVolume(volume);
-        setMusicBotMuted(muted);
+    const handleDjVolumeChange = useCallback((vol: number, muted: boolean) => {
+        const v = Math.max(0, Math.min(200, Math.round(vol)));
+        setDjVolume(v);
+        setDjMuted(muted);
+        try {
+            localStorage.setItem('demirkiran-dj-volume', String(v));
+        } catch { }
     }, []);
 
     // Local Screen Share Preview State (Echo Prevention)
@@ -1387,7 +1394,9 @@ function App() {
                                         request={request}
                                         isDeafened={isDeafened}
                                         speakerId={activeSpeakerId}
-                                        onMusicVolumeChange={handleMusicVolumeChange}
+                                        djVolume={djVolume}
+                                        djMuted={djMuted}
+                                        onDjVolumeChange={handleDjVolumeChange}
                                         isDjActive={isDjActive}
                                         activeDjApp={activeDjApp}
                                         availableDjApps={availableDjApps}
@@ -1748,6 +1757,16 @@ function App() {
                                             />
                                         ) : activeActivity === 'roulette' ? (
                                             <RouletteActivity
+                                                socket={socket}
+                                                roomId={selectedRoom}
+                                                userId={deviceId}
+                                                displayName={username || 'Oyuncu'}
+                                                speakingMap={speakingMap}
+                                                onBackToHub={() => setActiveActivity('hub')}
+                                                onExit={() => setActiveActivity(null)}
+                                            />
+                                        ) : activeActivity === 'uc-iki-bir' ? (
+                                            <UcIkiBirActivity
                                                 socket={socket}
                                                 roomId={selectedRoom}
                                                 userId={deviceId}
@@ -2241,13 +2260,13 @@ function App() {
                                         speakerId={activeSpeakerId}
                                     />
                                 ))}
-                                {/* DJ Modu uygulama sesleri (Müzik Botu ses slider'ı ile senkron) */}
+                                {/* DJ Modu uygulama sesleri (Bağımsız 0%–200% GainNode ses kontrolü) */}
                                 {consumers.filter(c => c.kind === 'audio' && !c.appData?.isBot && c.appData?.isDjMusic).map(consumer => (
-                                    <AudioPlayer
+                                    <DjAudioPlayer
                                         key={consumer.id}
                                         stream={consumer.stream}
-                                        muted={isDeafened || musicBotMuted || musicBotVolume === 0}
-                                        volume={Math.min(100, Math.round((musicBotVolume * speakerVolume) / 100))}
+                                        muted={isDeafened || djMuted || djVolume === 0}
+                                        volume={Math.round((djVolume * speakerVolume) / 100)}
                                         speakerId={activeSpeakerId}
                                     />
                                 ))}
@@ -2299,6 +2318,22 @@ function App() {
                                     onChange={(e) => handleStreamVolumeChange(Number(e.target.value))}
                                 />
                                 <span className="context-menu-value">{isStreamMuted ? 0 : streamVolume}%</span>
+                            </div>
+                        </>
+                    )}
+                    {consumers.some(c => c.peerId === contextMenu.peerId && c.appData?.isDjMusic) && (
+                        <>
+                            <div className="context-menu-title" style={{ marginTop: 10 }}>DJ Sesi</div>
+                            <div className="context-menu-slider-row">
+                                <span>🎧</span>
+                                <input
+                                    type="range"
+                                    min="0"
+                                    max="200"
+                                    value={djMuted ? 0 : djVolume}
+                                    onChange={(e) => handleDjVolumeChange(Number(e.target.value), false)}
+                                />
+                                <span className="context-menu-value">{djMuted ? 0 : djVolume}%</span>
                             </div>
                         </>
                     )}
@@ -2423,6 +2458,92 @@ function AudioPlayer({ stream, muted, volume = 100, speakerId }: { stream: Media
             muted={muted}
             playsInline
             autoPlay // Eksikti, eklendi. (WebRTC için önemli)
+            style={{ display: 'none' }}
+        />
+    );
+}
+
+/**
+ * DJ Modu ses oynatıcısı (Web Audio GainNode ile %0–%200 boost destekli)
+ */
+function DjAudioPlayer({ stream, muted, volume = 100, speakerId }: { stream: MediaStream; muted: boolean; volume?: number; speakerId?: string }) {
+    const pullRef = useRef<HTMLAudioElement>(null);
+    const ctxRef = useRef<AudioContext | null>(null);
+    const gainRef = useRef<GainNode | null>(null);
+    const volRef = useRef({ volume, muted });
+    volRef.current = { volume, muted };
+
+    useEffect(() => {
+        const el = pullRef.current;
+        if (!el || !stream) return;
+        el.srcObject = stream;
+        el.play().catch(() => { });
+
+        const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+        if (!AudioContextClass) return;
+
+        const ctx: AudioContext = new AudioContextClass();
+        const source = ctx.createMediaStreamSource(stream);
+        const gain = ctx.createGain();
+        const initialGain = volRef.current.muted ? 0 : Math.max(0, Math.min(2, volRef.current.volume / 100));
+        gain.gain.value = initialGain;
+        source.connect(gain);
+        gain.connect(ctx.destination);
+
+        ctxRef.current = ctx;
+        gainRef.current = gain;
+
+        if (speakerId && typeof (ctx as any).setSinkId === 'function') {
+            (ctx as any).setSinkId(speakerId).catch((e: any) => console.warn('⚠️ [DjAudioPlayer] Hoparlör ayarlanamadı:', e));
+        }
+
+        const handleResume = () => {
+            if (ctx.state === 'suspended') {
+                ctx.resume().catch(() => { });
+            }
+            document.removeEventListener('click', handleResume);
+        };
+        if (ctx.state === 'suspended') {
+            ctx.resume().catch(() => {
+                document.addEventListener('click', handleResume);
+            });
+        }
+
+        return () => {
+            document.removeEventListener('click', handleResume);
+            try { source.disconnect(); } catch { }
+            try { gain.disconnect(); } catch { }
+            try { ctx.close(); } catch { }
+            ctxRef.current = null;
+            gainRef.current = null;
+        };
+    }, [stream]);
+
+    useEffect(() => {
+        const ctx = ctxRef.current;
+        const gain = gainRef.current;
+        if (!ctx || !gain) return;
+        const target = muted ? 0 : Math.max(0, Math.min(2, volume / 100));
+        try {
+            gain.gain.setTargetAtTime(target, ctx.currentTime, 0.03);
+        } catch {
+            gain.gain.value = target;
+        }
+    }, [volume, muted]);
+
+    useEffect(() => {
+        const ctx = ctxRef.current;
+        if (ctx && speakerId && typeof (ctx as any).setSinkId === 'function') {
+            (ctx as any).setSinkId(speakerId).catch((e: any) => console.warn('⚠️ [DjAudioPlayer] Hoparlör değiştirilemedi:', e));
+        }
+    }, [speakerId]);
+
+    return (
+        <audio
+            ref={pullRef}
+            autoPlay
+            playsInline
+            muted
             style={{ display: 'none' }}
         />
     );

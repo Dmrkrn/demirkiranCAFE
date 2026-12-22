@@ -4,6 +4,21 @@ export type BlackjackActionType = 'hit' | 'stand' | 'double' | 'split';
 
 export type BlackjackOutcome = 'blackjack' | 'win' | 'push' | 'lose' | 'bust' | null;
 
+export type BlackjackSideBetKind = 'perfectPairs' | 'twentyOnePlusThree';
+
+export interface BlackjackSideBets {
+    perfectPairs: number;
+    twentyOnePlusThree: number;
+}
+
+export interface BlackjackSideBetResult {
+    kind: BlackjackSideBetKind;
+    amount: number;
+    label: string | null;
+    multiplier: number;
+    payout: number;
+}
+
 export interface BlackjackHandState {
     cards: string[];
     bet: number;
@@ -25,6 +40,8 @@ export interface BlackjackSeatState {
     isBot: boolean;
     chips: number;
     pendingBet: number;
+    pendingSideBets: BlackjackSideBets;
+    sideBetResults: BlackjackSideBetResult[];
     betLocked: boolean;
     disconnected: boolean;
     hands: BlackjackHandState[];
@@ -44,6 +61,8 @@ export interface BlackjackPublicState {
     hostUserId: string | null;
     minBet: number;
     maxBet: number;
+    sideBetMin: number;
+    sideBetMax: number;
     startingChips: number;
     phaseDeadline: number | null;
     dealerCards: string[];

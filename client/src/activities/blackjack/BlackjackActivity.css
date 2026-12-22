@@ -444,3 +444,88 @@
 .bj-btn.stand { background: linear-gradient(135deg, #dc2626, #991b1b); }
 .bj-btn.double { background: linear-gradient(135deg, #ea580c, #c2410c); }
 .bj-btn.split { background: linear-gradient(135deg, #2563eb, #1d4ed8); }
+
+/* Yan Bahisler (Perfect Pairs & 21+3) */
+.bj-side-bets {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px 14px;
+    padding: 4px 10px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.bj-side-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+}
+
+.bj-side-label {
+    font-size: 0.68rem;
+    font-weight: 800;
+    color: #93c5fd;
+    margin-right: 3px;
+    white-space: nowrap;
+}
+
+.bj-side-opt {
+    height: 24px;
+    padding: 0 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(15, 23, 42, 0.7);
+    color: #cbd5e1;
+    font-size: 0.66rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.12s ease;
+}
+
+.bj-side-opt:hover:not(:disabled) {
+    border-color: rgba(147, 197, 253, 0.6);
+    color: #fff;
+}
+
+.bj-side-opt.selected {
+    background: linear-gradient(135deg, #2563eb, #0ea5e9);
+    border-color: #7dd3fc;
+    color: #fff;
+}
+
+.bj-side-opt:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+.bj-side-results-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px;
+    margin-bottom: 2px;
+}
+
+.bj-side-result {
+    font-size: 0.59rem;
+    font-weight: 800;
+    padding: 2px 6px;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+.bj-side-result.win {
+    background: rgba(22, 163, 74, 0.9);
+    border: 1px solid #86efac;
+    color: #fff;
+}
+
+.bj-side-result.lose {
+    background: rgba(127, 29, 29, 0.65);
+    border: 1px solid rgba(248, 113, 113, 0.35);
+    color: #fca5a5;
+}

@@ -23,6 +23,9 @@ class DjLoopbackProcessor extends AudioWorkletProcessor {
         this.writePos = 0;
         this.readPos = 0;
         this.available = 0;
+        this.env = 0.1;
+        this.gain = 1.0;
+        this.silentBlocks = 0;
         this.port.onmessage = (e) => {
             const data = e.data;
             if (!data || !data.length) return;
@@ -50,16 +53,46 @@ class DjLoopbackProcessor extends AudioWorkletProcessor {
         const outL = out[0];
         const outR = out[1] || out[0];
         const n = outL.length;
+        const bufL = new Float32Array(n);
+        const bufR = new Float32Array(n);
+        let peak = 0;
         for (let i = 0; i < n; i++) {
             if (this.available > 0) {
-                outL[i] = this.left[this.readPos];
-                outR[i] = this.right[this.readPos];
+                const l = this.left[this.readPos];
+                const r = this.right[this.readPos];
+                bufL[i] = l;
+                bufR[i] = r;
+                const absL = Math.abs(l);
+                const absR = Math.abs(r);
+                if (absL > peak) peak = absL;
+                if (absR > peak) peak = absR;
                 this.readPos = (this.readPos + 1) % this.cap;
                 this.available--;
-            } else {
-                outL[i] = 0;
-                outR[i] = 0;
             }
+        }
+        let targetGain = this.gain;
+        if (peak >= 0.0003) {
+            this.silentBlocks = 0;
+            const alpha = peak > this.env ? 0.08 : 0.004;
+            this.env += (peak - this.env) * alpha;
+            targetGain = Math.min(20.0, Math.max(0.75, 0.68 / Math.max(this.env, 0.002)));
+        } else {
+            this.silentBlocks++;
+            if (this.silentBlocks > 400) {
+                targetGain = Math.min(this.gain, 4.0);
+            }
+        }
+        this.gain += (targetGain - this.gain) * (targetGain < this.gain ? 0.2 : 0.01);
+        const g = this.gain;
+        for (let i = 0; i < n; i++) {
+            let l = bufL[i] * g;
+            let r = bufR[i] * g;
+            const al = Math.abs(l);
+            if (al > 0.85) l = Math.sign(l) * (0.85 + 0.13 * Math.tanh((al - 0.85) / 0.13));
+            const ar = Math.abs(r);
+            if (ar > 0.85) r = Math.sign(r) * (0.85 + 0.13 * Math.tanh((ar - 0.85) / 0.13));
+            outL[i] = l;
+            outR[i] = r;
         }
         return true;
     }
@@ -122,6 +155,7 @@ export function useDjAudio(): UseDjAudioReturn {
         let unsubAudio: (() => void) | null = null;
         let unsubEnded: (() => void) | null = null;
         let workletNode: AudioWorkletNode | null = null;
+        let compressorNode: DynamicsCompressorNode | null = null;
 
         const teardown = () => {
             if (unsubAudio) { unsubAudio(); unsubAudio = null; }
@@ -129,6 +163,10 @@ export function useDjAudio(): UseDjAudioReturn {
             if (workletNode) {
                 try { workletNode.disconnect(); } catch { }
                 workletNode = null;
+            }
+            if (compressorNode) {
+                try { compressorNode.disconnect(); } catch { }
+                compressorNode = null;
             }
             if (audioCtx) {
                 try { audioCtx.close(); } catch { }
@@ -153,8 +191,15 @@ export function useDjAudio(): UseDjAudioReturn {
                 numberOfOutputs: 1,
                 outputChannelCount: [2],
             });
+            compressorNode = audioCtx.createDynamicsCompressor();
+            compressorNode.threshold.value = -3;
+            compressorNode.knee.value = 6;
+            compressorNode.ratio.value = 12;
+            compressorNode.attack.value = 0.003;
+            compressorNode.release.value = 0.15;
             const dest = audioCtx.createMediaStreamDestination();
-            workletNode.connect(dest);
+            workletNode.connect(compressorNode);
+            compressorNode.connect(dest);
 
             unsubAudio = window.electronAPI.onDjLoopbackAudio((chunk: Uint8Array) => {
                 if (!workletNode) return;

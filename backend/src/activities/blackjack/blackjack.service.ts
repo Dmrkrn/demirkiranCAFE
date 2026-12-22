@@ -217,11 +217,16 @@ export class BlackjackService implements OnModuleInit, OnModuleDestroy {
         return res;
     }
 
-    public placeBet(client: Socket, amount: number, lock = false) {
+    public placeBet(
+        client: Socket,
+        amount: number,
+        lock = false,
+        sideBets?: { perfectPairs?: number; twentyOnePlusThree?: number },
+    ) {
         const { roomId, userId } = this.id(client);
         const s = this.rooms.get(roomId);
         if (!s) return { ok: false, error: 'Masa bulunamadı.' };
-        const res = s.engine.setBet(userId, amount, lock);
+        const res = s.engine.setBet(userId, amount, lock, sideBets);
         if (!res.ok) return res;
         if (res.allLocked) {
             s.engine.dealRound();

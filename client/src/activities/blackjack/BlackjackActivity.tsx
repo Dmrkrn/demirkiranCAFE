@@ -21,6 +21,14 @@ interface BlackjackHandState {
     payoutDelta: number;
 }
 
+interface BlackjackSideBetResult {
+    kind: 'perfectPairs' | 'twentyOnePlusThree';
+    amount: number;
+    label: string | null;
+    multiplier: number;
+    payout: number;
+}
+
 interface BlackjackSeatState {
     seatIndex: number;
     userId: string;
@@ -28,6 +36,8 @@ interface BlackjackSeatState {
     isBot: boolean;
     chips: number;
     pendingBet: number;
+    pendingSideBets?: { perfectPairs: number; twentyOnePlusThree: number };
+    sideBetResults?: BlackjackSideBetResult[];
     betLocked: boolean;
     disconnected: boolean;
     hands: BlackjackHandState[];
@@ -41,6 +51,8 @@ interface BlackjackSnapshot {
         hostUserId: string | null;
         minBet: number;
         maxBet: number;
+        sideBetMin?: number;
+        sideBetMax?: number;
         startingChips: number;
         phaseDeadline: number | null;
         dealerCards: string[];
@@ -79,6 +91,7 @@ const OUTCOME_LABEL: Record<string, string> = {
 };
 
 const CHIP_VALUES = [50, 100, 250, 500, 1000];
+const SIDE_BET_OPTIONS = [0, 50, 100, 250, 500];
 
 export function BlackjackActivity({
     socket,
@@ -96,6 +109,9 @@ export function BlackjackActivity({
     const [snapshot, setSnapshot] = useState<BlackjackSnapshot | null>(null);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const [draftBet, setDraftBet] = useState<number>(100);
+    const [draftPP, setDraftPP] = useState<number>(0);
+    const [draft21, setDraft21] = useState<number>(0);
+    const lastSideBetSfxRoundRef = useRef<number>(-1);
     const [remainingSec, setRemainingSec] = useState<number>(0);
     const [sfxMuted, setSfxMuted] = useState<boolean>(() => isPokerSfxMuted());
 
@@ -110,7 +126,21 @@ export function BlackjackActivity({
         const handleState = (next: BlackjackSnapshot) => {
             const phase = next.publicState.phase;
             if (phase !== lastPhase) {
-                if (phase === 'playing') playDealSfx();
+                if (phase === 'betting') {
+                    setDraftPP(0);
+                    setDraft21(0);
+                }
+                if (phase === 'playing') {
+                    playDealSfx();
+                    const seat = next.mySeatIndex !== null ? next.publicState.seats[next.mySeatIndex] : null;
+                    if (
+                        seat?.sideBetResults?.some((r) => r.payout > 0) &&
+                        lastSideBetSfxRoundRef.current !== next.publicState.roundNumber
+                    ) {
+                        lastSideBetSfxRoundRef.current = next.publicState.roundNumber;
+                        playWinSfx();
+                    }
+                }
                 if (phase === 'settlement') playWinSfx();
                 lastPhase = phase;
             }
@@ -309,6 +339,22 @@ export function BlackjackActivity({
                                     className={`bj-seat occupied ${isMe ? 'is-me' : ''} ${isActingSeat ? 'is-acting' : ''}`}
                                 >
                                     <div className="bj-seat-hands">
+                                        {seat.sideBetResults && seat.sideBetResults.length > 0 && (
+                                            <div className="bj-side-results-row">
+                                                {seat.sideBetResults.map((r) => {
+                                                    const won = r.payout > 0;
+                                                    const tag = r.kind === 'perfectPairs' ? 'PP' : '21+3';
+                                                    return (
+                                                        <span
+                                                            key={r.kind}
+                                                            className={`bj-side-result ${won ? 'win' : 'lose'}`}
+                                                        >
+                                                            {won ? `${r.label} +${r.payout - r.amount}` : `${tag} -${r.amount}`}
+                                                        </span>
+                                                    );
+                                                })}
+                                            </div>
+                                        )}
                                         {seat.hands.map((hand, hIdx) => {
                                             const activeHand = isActingSeat && pub.actingHandIndex === hIdx;
                                             return (
@@ -344,6 +390,8 @@ export function BlackjackActivity({
                                         {seat.hands.length === 0 && pub.phase === 'betting' && (
                                             <div className={`bj-pending-bet ${seat.betLocked ? 'locked' : ''}`}>
                                                 {seat.pendingBet > 0 ? `🪙 ${seat.pendingBet}` : 'Bahis bekleniyor'}
+                                                {(seat.pendingSideBets?.perfectPairs || 0) > 0 && ` · PP ${seat.pendingSideBets!.perfectPairs}`}
+                                                {(seat.pendingSideBets?.twentyOnePlusThree || 0) > 0 && ` · 21+3 ${seat.pendingSideBets!.twentyOnePlusThree}`}
                                                 {seat.betLocked && seat.pendingBet > 0 ? ' ✓' : ''}
                                             </div>
                                         )}
@@ -377,42 +425,90 @@ export function BlackjackActivity({
                     </button>
                 )}
 
-                {mySeat && pub?.phase === 'betting' && !mySeat.betLocked && mySeat.chips >= pub.minBet && (
-                    <div className="bj-bet-controls">
-                        <div className="bj-chip-btns">
-                            {CHIP_VALUES.map((val) => (
+                {mySeat && pub?.phase === 'betting' && !mySeat.betLocked && mySeat.chips >= pub.minBet && (() => {
+                    const mainBet = Math.min(mySeat.chips, Math.max(pub.minBet, draftBet));
+                    const sideTotal = draftPP + draft21;
+                    return (
+                        <div className="bj-bet-controls">
+                            <div className="bj-chip-btns">
+                                {CHIP_VALUES.map((val) => (
+                                    <button
+                                        key={val}
+                                        type="button"
+                                        className="bj-chip-btn"
+                                        onClick={() => {
+                                            playChipSfx();
+                                            setDraftBet((prev) => Math.min(pub.maxBet, Math.min(mySeat.chips - sideTotal, prev + val)));
+                                        }}
+                                    >
+                                        +{val}
+                                    </button>
+                                ))}
                                 <button
-                                    key={val}
                                     type="button"
-                                    className="bj-chip-btn"
+                                    className="bj-chip-btn clear"
                                     onClick={() => {
-                                        playChipSfx();
-                                        setDraftBet((prev) => Math.min(pub.maxBet, Math.min(mySeat.chips, prev + val)));
+                                        setDraftBet(pub.minBet);
+                                        setDraftPP(0);
+                                        setDraft21(0);
                                     }}
                                 >
-                                    +{val}
+                                    Sıfırla ({pub.minBet})
                                 </button>
-                            ))}
+                            </div>
+                            <div className="bj-side-bets">
+                                <div className="bj-side-row" title="Karışık Çift 6:1 · Renkli Çift 12:1 · Mükemmel Çift 25:1">
+                                    <span className="bj-side-label">Perfect Pairs</span>
+                                    {SIDE_BET_OPTIONS.map((opt) => (
+                                        <button
+                                            key={opt}
+                                            type="button"
+                                            className={`bj-side-opt ${draftPP === opt ? 'selected' : ''}`}
+                                            disabled={opt > 0 && mainBet + opt + draft21 > mySeat.chips}
+                                            onClick={() => {
+                                                playChipSfx();
+                                                setDraftPP(opt);
+                                            }}
+                                        >
+                                            {opt === 0 ? 'Yok' : opt}
+                                        </button>
+                                    ))}
+                                </div>
+                                <div className="bj-side-row" title="Floş 5:1 · Kent 10:1 · Üçlü 30:1 · Sıralı Floş 40:1 · Aynı Takım Üçlü 100:1">
+                                    <span className="bj-side-label">21+3</span>
+                                    {SIDE_BET_OPTIONS.map((opt) => (
+                                        <button
+                                            key={opt}
+                                            type="button"
+                                            className={`bj-side-opt ${draft21 === opt ? 'selected' : ''}`}
+                                            disabled={opt > 0 && mainBet + draftPP + opt > mySeat.chips}
+                                            onClick={() => {
+                                                playChipSfx();
+                                                setDraft21(opt);
+                                            }}
+                                        >
+                                            {opt === 0 ? 'Yok' : opt}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
                             <button
                                 type="button"
-                                className="bj-chip-btn clear"
-                                onClick={() => setDraftBet(pub.minBet)}
+                                className="bj-btn primary"
+                                onClick={() => {
+                                    playChipSfx();
+                                    emitCb('blackjack:bet', {
+                                        amount: mainBet,
+                                        lock: true,
+                                        sideBets: { perfectPairs: draftPP, twentyOnePlusThree: draft21 },
+                                    });
+                                }}
                             >
-                                Sıfırla ({pub.minBet})
+                                {sideTotal > 0 ? `Bahsi Onayla (${mainBet} + Yan ${sideTotal})` : `Bahsi Onayla (${mainBet})`}
                             </button>
                         </div>
-                        <button
-                            type="button"
-                            className="bj-btn primary"
-                            onClick={() => {
-                                playChipSfx();
-                                emitCb('blackjack:bet', { amount: Math.min(mySeat.chips, Math.max(pub.minBet, draftBet)), lock: true });
-                            }}
-                        >
-                            Bahsi Onayla ({Math.min(mySeat.chips, Math.max(pub.minBet, draftBet))})
-                        </button>
-                    </div>
-                )}
+                    );
+                })()}
 
                 {snapshot?.legalActions && (
                     <div className="bj-play-controls">

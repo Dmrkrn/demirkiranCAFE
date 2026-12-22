@@ -130,17 +130,26 @@
     background: rgba(239, 68, 68, 0.28);
 }
 
-/* Son çıkan sayılar şeridi */
-.rl-history-bar {
+/* Son çıkan sayılar + Oyuncular şeridi */
+.rl-subbar {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 10px;
     padding: 6px 10px;
     border-radius: 10px;
     background: rgba(15, 23, 42, 0.65);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    overflow-x: auto;
+    flex-wrap: wrap;
     flex-shrink: 0;
+}
+
+.rl-history-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow-x: auto;
 }
 
 .rl-history-label {
@@ -155,7 +164,6 @@
     display: flex;
     align-items: center;
     gap: 5px;
-    flex: 1;
 }
 
 .rl-hist-dot {
@@ -196,30 +204,43 @@
     white-space: nowrap;
 }
 
+/* Ana sahne sarıcısı — çark ve masa her zaman ortalı ve hizalı */
+.rl-stage {
+    flex: 1 1 0%;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: auto;
+    padding: 6px 8px;
+}
+
 /* Ana 2 sütunlu alan */
 .rl-main {
     display: grid;
-    grid-template-columns: minmax(250px, 325px) minmax(0, 1fr);
-    gap: 14px;
-    flex: 1 1 0%;
-    min-height: 0;
-    overflow: hidden;
-    align-items: stretch;
+    grid-template-columns: clamp(240px, 28vw, 380px) minmax(460px, 780px);
+    gap: clamp(16px, 2.6vw, 36px);
+    width: 100%;
+    max-width: 1200px;
+    margin: auto;
+    align-items: center;
+    justify-content: center;
+    overflow: visible;
 }
 
 .rl-wheel-col {
     display: flex;
     flex-direction: column;
     align-items: center;
+    justify-content: center;
     gap: 10px;
-    min-height: 0;
-    overflow-y: auto;
+    overflow: visible;
 }
 
 .rl-wheel-wrap {
     position: relative;
     width: 100%;
-    max-width: 310px;
+    max-width: 380px;
     aspect-ratio: 1 / 1;
     display: flex;
     align-items: center;
@@ -325,43 +346,41 @@
     filter: brightness(1.1);
 }
 
-/* Oyuncular şeridi */
-.rl-players-strip {
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    overflow-y: auto;
-    min-height: 0;
-}
-
-.rl-player-card {
+/* Üst bardaki yatay oyuncular listesi */
+.rl-players-inline {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 9px;
-    border-radius: 10px;
-    background: rgba(15, 23, 42, 0.7);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    gap: 6px;
+    flex-wrap: wrap;
 }
 
-.rl-player-card.me {
-    border-color: rgba(250, 204, 21, 0.45);
-    background: rgba(120, 53, 15, 0.2);
+.rl-player-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px 3px 4px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.8);
+    border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
-.rl-player-card.offline {
+.rl-player-pill.me {
+    border-color: rgba(250, 204, 21, 0.5);
+    background: rgba(120, 53, 15, 0.25);
+}
+
+.rl-player-pill.offline {
     opacity: 0.5;
 }
 
 .rl-p-avatar {
-    width: 28px;
-    height: 28px;
+    width: 22px;
+    height: 22px;
     border-radius: 999px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 0.78rem;
+    font-size: 0.68rem;
     font-weight: 900;
     color: #0f172a;
     flex-shrink: 0;
@@ -372,32 +391,24 @@
     box-shadow: 0 0 0 3px #22c55e, 0 0 12px rgba(34, 197, 94, 0.75);
 }
 
-.rl-p-meta {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
-}
-
 .rl-p-name {
-    font-size: 0.76rem;
+    font-size: 0.73rem;
     font-weight: 700;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
 }
 
 .rl-p-chips {
     font-size: 0.7rem;
     color: #fde047;
     font-weight: 700;
+    white-space: nowrap;
 }
 
 .rl-p-stake {
-    font-size: 0.68rem;
+    font-size: 0.64rem;
     font-weight: 800;
     color: #fca5a5;
-    padding: 2px 6px;
+    padding: 1px 6px;
     border-radius: 999px;
     background: rgba(153, 27, 27, 0.45);
 }
@@ -406,11 +417,11 @@
 .rl-board-col {
     display: flex;
     flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
     gap: 10px;
     min-width: 0;
-    min-height: 0;
-    justify-content: center;
-    overflow-y: auto;
+    overflow: visible;
 }
 
 .rl-felt {
@@ -419,9 +430,6 @@
     box-shadow: inset 0 0 36px rgba(0, 0, 0, 0.5), 0 10px 30px rgba(0, 0, 0, 0.45);
     border-radius: 16px;
     padding: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
     overflow-x: auto;
 }
 
@@ -429,36 +437,12 @@
     cursor: default;
 }
 
-.rl-grid-shell {
+.rl-unified-grid {
     display: grid;
-    grid-template-columns: 44px 1fr;
+    grid-template-columns: minmax(38px, 0.9fr) repeat(12, minmax(30px, 1fr)) minmax(40px, 1fr);
+    grid-template-rows: repeat(3, minmax(44px, 54px)) 40px 40px;
     gap: 4px;
-    min-width: 520px;
-}
-
-.rl-numbers-grid {
-    display: grid;
-    grid-template-columns: repeat(12, 1fr) 46px;
-    grid-template-rows: repeat(3, minmax(42px, 1fr));
-    gap: 4px;
-}
-
-.rl-dozens-row {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 4px;
-    margin-left: 48px;
-    margin-right: 50px;
-    min-width: 422px;
-}
-
-.rl-even-row {
-    display: grid;
-    grid-template-columns: repeat(6, 1fr);
-    gap: 4px;
-    margin-left: 48px;
-    margin-right: 50px;
-    min-width: 422px;
+    min-width: 460px;
 }
 
 .rl-cell {
@@ -581,10 +565,10 @@
 }
 
 .rl-chip-btn {
-    width: 40px;
-    height: 40px;
+    width: 36px;
+    height: 36px;
     border-radius: 999px;
-    font-size: 0.68rem;
+    font-size: 0.64rem;
     font-weight: 900;
     color: #fff;
     border: 3px dashed rgba(255, 255, 255, 0.78);
@@ -615,13 +599,13 @@
 }
 
 .rl-action-btn {
-    height: 34px;
+    height: 32px;
     padding: 0 11px;
     border-radius: 8px;
     border: 1px solid rgba(255, 255, 255, 0.14);
     background: rgba(255, 255, 255, 0.08);
     color: #f1f5f9;
-    font-size: 0.75rem;
+    font-size: 0.74rem;
     font-weight: 700;
     cursor: pointer;
 }
@@ -636,25 +620,25 @@
 }
 
 .rl-rebuy-btn {
-    height: 34px;
+    height: 32px;
     padding: 0 12px;
     border-radius: 8px;
     border: 1px solid rgba(250, 204, 21, 0.65);
     background: rgba(161, 98, 7, 0.45);
     color: #fef08a;
-    font-size: 0.75rem;
+    font-size: 0.74rem;
     font-weight: 800;
     cursor: pointer;
 }
 
 .rl-spin-btn {
-    height: 34px;
+    height: 32px;
     padding: 0 13px;
     border-radius: 8px;
     border: 1px solid #facc15;
     background: linear-gradient(135deg, #b91c1c, #92400e);
     color: #fff;
-    font-size: 0.76rem;
+    font-size: 0.75rem;
     font-weight: 800;
     cursor: pointer;
 }
@@ -663,16 +647,31 @@
     filter: brightness(1.12);
 }
 
-@media (max-width: 900px) {
+.rl-root:fullscreen .rl-main {
+    max-width: 1500px;
+    grid-template-columns: clamp(300px, 30vw, 520px) minmax(560px, 920px);
+}
+
+.rl-root:fullscreen .rl-wheel-wrap {
+    max-width: 520px;
+}
+
+.rl-root:fullscreen .rl-unified-grid {
+    grid-template-rows: repeat(3, minmax(54px, 66px)) 48px 48px;
+}
+
+@media (max-width: 920px) {
     .rl-main {
         grid-template-columns: 1fr;
-        overflow-y: auto;
+        justify-items: center;
     }
     .rl-wheel-wrap {
-        max-width: 240px;
+        max-width: 260px;
     }
-    .rl-players-strip {
-        flex-direction: row;
-        flex-wrap: wrap;
+    .rl-board-col {
+        width: 100%;
+    }
+    .rl-controls {
+        justify-content: center;
     }
 }

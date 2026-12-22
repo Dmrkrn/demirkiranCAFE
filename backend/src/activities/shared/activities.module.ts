@@ -11,6 +11,8 @@ import { MiniGolfService } from '../minigolf/minigolf.service';
 import { MiniGolfGateway } from '../minigolf/minigolf.gateway';
 import { RouletteService } from '../roulette/roulette.service';
 import { RouletteGateway } from '../roulette/roulette.gateway';
+import { UcIkiBirService } from '../uc-iki-bir/uc-iki-bir.service';
+import { UcIkiBirGateway } from '../uc-iki-bir/uc-iki-bir.gateway';
 
 @Global()
 @Module({
@@ -27,6 +29,8 @@ import { RouletteGateway } from '../roulette/roulette.gateway';
         MiniGolfGateway,
         RouletteService,
         RouletteGateway,
+        UcIkiBirService,
+        UcIkiBirGateway,
     ],
     exports: [ActivityRoomService],
 })

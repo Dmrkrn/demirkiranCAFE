@@ -5,6 +5,7 @@
 .ch-root,
 .mg-root,
 .rl-root,
+.ukb-root,
 .ah-root {
     width: 100%;
     height: 100%;
@@ -19,6 +20,7 @@
 .ch-root:fullscreen,
 .mg-root:fullscreen,
 .rl-root:fullscreen,
+.ukb-root:fullscreen,
 .ah-root:fullscreen {
     width: 100vw !important;
     height: 100vh !important;
